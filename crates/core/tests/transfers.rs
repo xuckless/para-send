@@ -8,10 +8,12 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
     thread,
+    time::Duration,
 };
 
 use para_send_core::{
-    Error, Event, Identity, Question, Receiver, Source, Stop, Target, Trust, collect, pair, send, send_text,
+    Error, Event, Identity, Limits, Line, Question, Receiver, Source, Stop, Target, Trust, collect, pair, send,
+    send_text,
 };
 use tempfile::TempDir;
 
@@ -37,6 +39,12 @@ impl Device {
 
     /// Receives, answering every question with `yes`. What it was asked and told arrives as text.
     fn receive(&self, yes: bool) -> (Target, mpsc::Receiver<String>) {
+        self.receive_and(move |_| yes)
+    }
+
+    /// As [`Self::receive`], with someone who does more than say yes or no.
+    fn receive_and(&self, answer: impl Fn(&Line) -> bool + Send + Sync + 'static) -> (Target, mpsc::Receiver<String>) {
+        fs::create_dir_all(self.inbox()).unwrap();
         let (said, heard) = mpsc::channel();
         let told = said.clone();
         let receiver = Arc::new(Receiver {
@@ -46,13 +54,13 @@ impl Device {
                 let inbox = self.inbox();
                 move || inbox.clone()
             }),
-            ask: Box::new(move |question| {
+            ask: Box::new(move |question, line| {
                 let _ = said.send(match question {
                     Question::SameCode { code, .. } => format!("code {code}"),
                     Question::AcceptText { peer, .. } => format!("accept text from {}", peer.name),
                     Question::Accept { peer, size, .. } => format!("accept {size} from {}", peer.name),
                 });
-                yes
+                answer(line)
             }),
             tell: Box::new(move |event| {
                 let _ = told.send(match event {
@@ -63,6 +71,7 @@ impl Device {
                     Event::Failed { error, .. } => format!("failed {error:?}"),
                 });
             }),
+            limits: Limits::default(),
         });
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -124,7 +133,7 @@ fn a_stranger_is_asked_about_and_nothing_is_overwritten() {
     let (target, heard) = b.receive(false);
     assert!(matches!(send(&a.me, &target, &sources, &Stop::default(), |_| {}), Err(Error::Declined)));
     assert_eq!(heard.recv().unwrap(), "accept 700005 from a");
-    assert!(!b.inbox().exists(), "a declined transfer leaves nothing");
+    assert_eq!(fs::read_dir(b.inbox()).unwrap().count(), 0, "a declined transfer leaves nothing");
 
     let (target, heard) = b.receive(true);
     let mut last = 0;
@@ -188,7 +197,7 @@ fn pairing_needs_both_people_and_then_sending_needs_neither() {
         let (a, b) = (Device::new("a"), Device::new("b"));
         let (target, heard) = b.receive(answerer_says);
         let shown = Mutex::new(String::new());
-        let paired = pair(&a.me, &a.trust(), &target, &Stop::default(), |_, code| {
+        let paired = pair(&a.me, &a.trust(), &target, &Stop::default(), |_, code, _| {
             *shown.lock().unwrap() = format!("code {code}");
             caller_says
         });
@@ -274,4 +283,128 @@ fn the_sender_can_stop_and_hears_why_it_was_refused() {
     sources[0].entry.path = "../outside".to_owned();
     let sent = send(&a.me, &target, &sources, &Stop::default(), |_| {});
     assert!(matches!(&sent, Err(Error::Refused(why)) if why.contains("outside")), "{sent:?}");
+}
+
+#[test]
+fn a_question_nobody_waits_for_can_be_taken_down() {
+    let (a, b) = (Device::new("a"), Device::new("b"));
+    let (asked, was_asked) = mpsc::channel();
+    let (gone, went) = mpsc::channel();
+    let (target, _heard) = b.receive_and(move |line| {
+        asked.send(line.is_open()).unwrap();
+        while line.is_open() {
+            thread::sleep(Duration::from_millis(5));
+        }
+        gone.send(()).unwrap();
+        false
+    });
+    let stop = Stop::default();
+    let stopper = stop.clone();
+    let sending = thread::spawn(move || send_text(&a.me, &target, "hi", &stop));
+    assert!(was_asked.recv().unwrap(), "open while the sender waits");
+    stopper.stop();
+    went.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(matches!(sending.join().unwrap(), Err(Error::Stopped)));
+}
+
+#[test]
+fn a_file_that_changes_on_the_way_is_not_sent() {
+    let (a, b) = (Device::new("a"), Device::new("b"));
+    let from = tempfile::tempdir().unwrap();
+    let sources = things(from.path(), 5_000_000);
+    let big = from.path().join("big.bin");
+    let (target, _heard) = b.receive(true);
+    let whole = fs::read(&big).unwrap();
+    let date = fs::metadata(&big).unwrap().modified().unwrap();
+    for (name, change) in [("shorter", &whole[..900_000]), ("longer", &[&whole[..], b"x"].concat())] {
+        let mut waiting = Some(change);
+        let sent = send(&a.me, &target, &sources, &Stop::default(), |done| {
+            if done > 500_000
+                && let Some(change) = waiting.take()
+            {
+                fs::write(&big, change).unwrap();
+            }
+        });
+        assert!(matches!(&sent, Err(Error::Changed(path)) if path.ends_with("big.bin")), "{name}: {sent:?}");
+        assert!(!b.inbox().join("big.bin").exists(), "{name}");
+        fs::write(&big, &whole).unwrap();
+        let sources = collect(std::slice::from_ref(&big)).unwrap().sources;
+        send(&a.me, &target, &sources, &Stop::default(), |_| {}).unwrap();
+        assert_eq!(fs::read(b.inbox().join("big.bin")).unwrap(), whole, "{name}: sent again");
+        fs::remove_file(b.inbox().join("big.bin")).unwrap();
+        fs::File::open(&big).unwrap().set_modified(date).unwrap();
+    }
+}
+
+#[test]
+fn a_missing_folder_is_not_made_anew() {
+    let (a, b) = (Device::new("a"), Device::new("b"));
+    let from = tempfile::tempdir().unwrap();
+    let (target, _heard) = b.receive(true);
+    fs::remove_dir(b.inbox()).unwrap();
+    let sent = send(&a.me, &target, &things(from.path(), 10), &Stop::default(), |_| {});
+    assert!(matches!(&sent, Err(Error::Refused(why)) if why.contains("folder")), "{sent:?}");
+    assert!(!b.inbox().exists());
+}
+
+#[test]
+fn abandoned_transfers_are_cleared_out() {
+    let (a, b) = (Device::new("a"), Device::new("b"));
+    let from = tempfile::tempdir().unwrap();
+    let (old, recent) = (b.inbox().join(".para-send/old"), b.inbox().join(".para-send/recent"));
+    for (transfer, days) in [(&old, 8), (&recent, 6)] {
+        fs::create_dir_all(transfer.join("files")).unwrap();
+        let lock = fs::File::create(transfer.join("lock")).unwrap();
+        lock.set_modified(std::time::SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60)).unwrap();
+    }
+    let (target, _heard) = b.receive(true);
+    send(&a.me, &target, &things(from.path(), 10), &Stop::default(), |_| {}).unwrap();
+    assert!(!old.exists() && recent.exists());
+}
+
+#[test]
+fn many_at_once_all_arrive() {
+    let b = Device::new("b");
+    let (target, _heard) = b.receive(true);
+    let senders: Vec<_> = (0..12)
+        .map(|_| {
+            let (target, a) = (target.clone(), Device::new("a"));
+            // Asked one at a time from one address, so they are paired first.
+            pair_directly(&a, &b);
+            thread::spawn(move || {
+                let from = tempfile::tempdir().unwrap();
+                send(&a.me, &target, &things(from.path(), 300_000), &Stop::default(), |_| {})
+            })
+        })
+        .collect();
+    for sender in senders {
+        sender.join().unwrap().unwrap();
+    }
+    let names: Vec<_> = fs::read_dir(b.inbox()).unwrap().map(|item| item.unwrap().file_name()).collect();
+    assert_eq!(names.len(), 24, "{names:?}");
+}
+
+/// As if two people had compared the code.
+fn pair_directly(a: &Device, b: &Device) {
+    let list = b.home.path().join("paired.json");
+    let mut paired = b.trust().all().unwrap();
+    paired.insert(a.me.id, a.me.name.clone());
+    para_send_core::store::write(&list, &paired).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_stays_a_program() {
+    use std::os::unix::fs::PermissionsExt;
+    let (a, b) = (Device::new("a"), Device::new("b"));
+    let from = tempfile::tempdir().unwrap();
+    for (name, mode) in [("run", 0o755), ("read", 0o644)] {
+        fs::write(from.path().join(name), "#!/bin/sh").unwrap();
+        fs::set_permissions(from.path().join(name), fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let (target, _heard) = b.receive(true);
+    let sources = collect(&[from.path().join("run"), from.path().join("read")]).unwrap().sources;
+    send(&a.me, &target, &sources, &Stop::default(), |_| {}).unwrap();
+    let is_program = |name| fs::metadata(b.inbox().join(name)).unwrap().permissions().mode() & 0o100 != 0;
+    assert!(is_program("run") && !is_program("read"));
 }

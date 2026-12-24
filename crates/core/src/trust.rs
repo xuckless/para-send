@@ -1,6 +1,7 @@
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
+    sync::{Mutex, PoisonError},
 };
 
 use crate::{DeviceId, Error, Peer, store};
@@ -22,15 +23,20 @@ impl Trust {
     }
 
     pub(crate) fn add(&self, peer: &Peer) -> Result<(), Error> {
-        let mut all = self.all()?;
-        all.insert(peer.id, peer.name.clone());
-        store::write(&self.path, &all)
+        self.change(|all| all.insert(peer.id, peer.name.clone()))
     }
 
     /// It is a stranger from now on, and asked about. It isn't told.
     pub fn forget(&self, id: &DeviceId) -> Result<(), Error> {
+        self.change(|all| all.remove(id))
+    }
+
+    fn change<T>(&self, change: impl FnOnce(&mut BTreeMap<DeviceId, String>) -> T) -> Result<(), Error> {
+        /// Two connections can pair at once, and neither may lose the other's.
+        static CHANGING: Mutex<()> = Mutex::new(());
+        let _changing = CHANGING.lock().unwrap_or_else(PoisonError::into_inner);
         let mut all = self.all()?;
-        all.remove(id);
+        change(&mut all);
         store::write(&self.path, &all)
     }
 }

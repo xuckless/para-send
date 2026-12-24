@@ -6,7 +6,7 @@ use std::{
 use crate::{
     Entry, Error, Identity, Kind, Source, Stop, Target, clean,
     link::Link,
-    wire::{Answer, Finished, Request, pump, read_message, write_message},
+    wire::{Answer, CHUNK, Finished, Request, pump, read_message, write_message},
 };
 
 /// Sends `sources` and returns once the other side has verified all of it. `progress` hears how many bytes are there,
@@ -30,21 +30,26 @@ pub fn send(
             return Err(Error::BadResume);
         }
 
+        let mut chunk = vec![0; CHUNK];
         let mut done = have.iter().sum();
         progress(done);
         for (source, have) in sources.iter().zip(have) {
             let Kind::File { size, .. } = source.entry.kind else { continue };
 
-            let mut file = File::open(&source.from)?;
-            if file.metadata()?.len() != size {
+            let mut file = File::open(&source.from).map_err(|_| Error::Changed(source.from.clone()))?;
+            let mut hash = blake3::Hasher::new();
+            let moved = pump(&mut file, &mut io::sink(), have, &mut chunk, &mut hash, |_| {}).and_then(|()| {
+                pump(&mut file, &mut link.stream, size - have, &mut chunk, &mut hash, |moved| {
+                    done += moved;
+                    progress(done);
+                })
+            });
+            // Before the hash, without which the other side keeps nothing: half of the old and half of the new is
+            // neither.
+            if Kind::of(&file.metadata()?).as_ref() != Some(&source.entry.kind) {
                 return Err(Error::Changed(source.from.clone()));
             }
-            let mut hash = blake3::Hasher::new();
-            pump(&mut file, &mut io::sink(), have, &mut hash, |_| {})?;
-            pump(&mut file, &mut link.stream, size - have, &mut hash, |moved| {
-                done += moved;
-                progress(done);
-            })?;
+            moved?;
             link.stream.write_all(hash.finalize().as_bytes())?;
         }
         link.stream.flush()?;

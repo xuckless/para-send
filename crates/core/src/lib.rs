@@ -5,6 +5,7 @@ mod discovery;
 mod entries;
 mod error;
 mod identity;
+mod limits;
 mod link;
 mod pair;
 mod receive;
@@ -19,7 +20,8 @@ pub use discovery::{Announcement, Found, Watch, announce, browse, resolve, watch
 pub use entries::{Collected, Entry, Kind, Source, collect, total_size};
 pub use error::Error;
 pub use identity::{DeviceId, Identity};
-pub use link::{ANSWER_WITHIN, Peer, Stop, Target};
+pub use limits::Limits;
+pub use link::{ANSWER_WITHIN, Line, Peer, Stop, Target, meet};
 pub use pair::pair;
 pub use receive::{Event, Question, Receiver};
 pub use send::{send, send_text};

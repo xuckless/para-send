@@ -6,11 +6,13 @@ use crate::DeviceId;
 pub enum Error {
     #[error("{0}")]
     Io(#[from] std::io::Error),
+    #[error("could not reach it; is it awake, on this network, and running Para Send? ({0})")]
+    Unreachable(std::io::Error),
     #[error("could not agree on a secure connection: {0}")]
     Tls(#[from] rustls::Error),
     #[error("could not create this device's certificate: {0}")]
     Certificate(#[from] rcgen::Error),
-    #[error("{0} is damaged; delete it to start over (paired devices will have to pair again)")]
+    #[error("{0} is damaged; delete it to start over")]
     Damaged(PathBuf),
     #[error("discovery failed: {0}")]
     Discovery(#[from] mdns_sd::Error),
@@ -38,6 +40,10 @@ pub enum Error {
     HungUp,
     #[error("not enough space: {needed} bytes needed, {free} free")]
     NoSpace { needed: u64, free: u64 },
+    #[error("the folder things are saved to is gone; choose another in the settings")]
+    NoFolder,
+    #[error("too many requests at once; try again in a minute")]
+    Busy,
     #[error("the other device wants to resume from an impossible place")]
     BadResume,
     #[error("two of the things to send are both called \"{0}\"; rename one or send them separately")]

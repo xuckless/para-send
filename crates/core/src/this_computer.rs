@@ -4,7 +4,10 @@ use std::{
     env, io,
     net::{Ipv4Addr, TcpListener},
     path::PathBuf,
+    sync::OnceLock,
 };
+
+use serde::{Deserialize, Serialize};
 
 use crate::Error;
 
@@ -34,7 +37,8 @@ pub fn listen(port: u16) -> Result<TcpListener, Error> {
 }
 
 /// What a device looks like. To add one: a row in [`FORMS`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Form {
     Laptop,
     Desktop,
@@ -45,8 +49,11 @@ const FORMS: [(Form, &str); 2] = [(Form::Laptop, "laptop"), (Form::Desktop, "des
 impl Form {
     /// A computer with a battery is a laptop.
     pub(crate) fn of_this_computer() -> Self {
-        let batteries = starship_battery::Manager::new().and_then(|manager| manager.batteries());
-        if batteries.is_ok_and(|mut found| found.next().is_some()) { Self::Laptop } else { Self::Desktop }
+        static FORM: OnceLock<Form> = OnceLock::new();
+        *FORM.get_or_init(|| {
+            let batteries = starship_battery::Manager::new().and_then(|manager| manager.batteries());
+            if batteries.is_ok_and(|mut found| found.next().is_some()) { Self::Laptop } else { Self::Desktop }
+        })
     }
 
     pub(crate) fn word(self) -> &'static str {

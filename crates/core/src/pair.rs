@@ -5,7 +5,7 @@
 
 use crate::{
     DeviceId, Error, Identity, Peer, Stop, Target, Trust,
-    link::{Link, Stream},
+    link::{Line, Link, Stream},
     wire::{Request, read_message, write_message},
 };
 
@@ -16,7 +16,7 @@ pub fn pair(
     trust: &Trust,
     target: &Target,
     stop: &Stop,
-    same: impl FnOnce(&Peer, &str) -> bool,
+    same: impl FnOnce(&Peer, &str, &Line) -> bool,
 ) -> Result<Option<Peer>, Error> {
     stop.explain(|| {
         let mut link = Link::connect(me, target, stop)?;
@@ -25,7 +25,7 @@ pub fn pair(
         let theirs: [u8; 32] = read_message(&mut link.stream)?;
         write_message(&mut link.stream, &mine)?;
         let code = code([&me.id, &link.peer.id], [&mine, &theirs]);
-        let said = same(&link.peer, &code);
+        let said = same(&link.peer, &code, &Line(&link.tcp));
         settle(&mut link, trust, said).map(|paired| paired.then_some(link.peer))
     })
 }
@@ -36,7 +36,7 @@ pub(crate) fn answer(
     trust: &Trust,
     link: &mut Link,
     commitment: [u8; 32],
-    same: impl FnOnce(&Peer, &str) -> bool,
+    same: impl FnOnce(&Peer, &str, &Line) -> bool,
 ) -> Result<bool, Error> {
     let mine = nonce()?;
     write_message(&mut link.stream, &mine)?;
@@ -45,16 +45,16 @@ pub(crate) fn answer(
         return Err(Error::BrokenCommitment);
     }
     let code = code([&link.peer.id, &me.id], [&theirs, &mine]);
-    let said = same(&link.peer, &code);
+    let said = same(&link.peer, &code, &Line(&link.tcp));
     settle(link, trust, said)
 }
 
 /// Tells the other side what the person here said, and trusts it only if both said yes.
 fn settle(link: &mut Link, trust: &Trust, said: bool) -> Result<bool, Error> {
     let stream: &mut dyn Stream = &mut *link.stream;
-    write_message(stream, &said)?;
-    // Someone who said no hangs up at once, which can arrive as a lost connection: only a yes is a yes.
-    let paired = said && matches!(read_message(stream), Ok(true));
+    // Someone who said no hangs up at once, which can arrive as a lost connection on either: only a yes is a yes.
+    let told = write_message(stream, &said).is_ok();
+    let paired = said && told && matches!(read_message(stream), Ok(true));
     if paired {
         trust.add(&link.peer)?;
     }

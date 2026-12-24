@@ -2,8 +2,9 @@
 
 use std::{
     io::{self, Read, Write},
-    net::{Shutdown, SocketAddr, TcpStream},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    net::{IpAddr, Shutdown, SocketAddr, TcpStream, ToSocketAddrs as _},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
+    thread,
     time::Duration,
 };
 
@@ -18,7 +19,7 @@ use rustls::{
 };
 
 use crate::{
-    DeviceId, Error, Identity, clean,
+    DeviceId, Error, Form, Identity, PORT, clean,
     wire::{Hello, read_message, write_message},
 };
 
@@ -31,12 +32,33 @@ const WORKING: Duration = Duration::from_secs(300);
 /// How long a person has to answer before the other side stops waiting for it.
 pub const ANSWER_WITHIN: Duration = Duration::from_secs(280);
 
-/// The device at the other end. The id is proven; the name and OS are only what it says.
+/// A device has a few addresses. More than this is someone making us knock on doors.
+const MOST_ADDRESSES: usize = 16;
+
+/// The device at the other end. The id is proven; the rest is only what it says.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Peer {
     pub id: DeviceId,
     pub name: String,
     pub os: String,
+    pub form: Form,
+}
+
+/// The connection to a device whose question a person is thinking about.
+pub struct Line<'a>(pub(crate) &'a TcpStream);
+
+impl Line<'_> {
+    /// Whether it still waits for the answer.
+    pub fn is_open(&self) -> bool {
+        // Nothing else uses the connection while its thread asks.
+        let _ = self.0.set_nonblocking(true);
+        let there = self.0.peek(&mut [0]);
+        let _ = self.0.set_nonblocking(false);
+        match there {
+            Ok(count) => count > 0,
+            Err(error) => error.kind() == io::ErrorKind::WouldBlock,
+        }
+    }
 }
 
 /// Where to connect, and who must answer there.
@@ -45,6 +67,22 @@ pub struct Target {
     pub addresses: Vec<SocketAddr>,
     /// `None` when the person gave only an address.
     pub expected: Option<DeviceId>,
+}
+
+impl Target {
+    /// Whoever is at an address written by a person: `10.0.0.5`, `studio.example` or either with `:port`. Asking the
+    /// network for a name's address can take a while.
+    pub fn at(address: &str) -> Option<Self> {
+        let address = address.trim();
+        let found = match address.parse::<IpAddr>() {
+            Ok(ip) => vec![SocketAddr::new(ip, PORT)],
+            Err(_) => match address.to_socket_addrs().or_else(|_| (address, PORT).to_socket_addrs()) {
+                Ok(found) => found.collect(),
+                Err(_) => return None,
+            },
+        };
+        Some(Self { addresses: found, expected: None })
+    }
 }
 
 /// Ends one request from another thread, whatever it is waiting for.
@@ -110,16 +148,25 @@ impl<T: Read + Write + Send> Stream for T {}
 pub(crate) struct Link {
     pub stream: Box<dyn Stream>,
     pub peer: Peer,
+    pub tcp: TcpStream,
 }
 
 impl Link {
     pub fn connect(me: &Identity, target: &Target, stop: &Stop) -> Result<Self, Error> {
-        let mut last = Error::from(io::Error::from(io::ErrorKind::AddrNotAvailable));
-        for address in &target.addresses {
-            let tcp = match TcpStream::connect_timeout(address, CONNECTING) {
+        // All at once: a computer has addresses that lead nowhere from here, and each would take its time to say so.
+        let (tell, answers) = mpsc::channel();
+        for address in target.addresses.iter().copied().take(MOST_ADDRESSES) {
+            let tell = tell.clone();
+            thread::Builder::new().spawn(move || tell.send(TcpStream::connect_timeout(&address, CONNECTING)))?;
+        }
+        drop(tell);
+        let mut unreachable = io::ErrorKind::AddrNotAvailable.into();
+        let mut refused = None;
+        for answer in answers {
+            let tcp = match answer {
                 Ok(tcp) => tcp,
                 Err(error) => {
-                    last = error.into();
+                    unreachable = error;
                     continue;
                 }
             };
@@ -127,10 +174,10 @@ impl Link {
             // Someone else may answer at one of its addresses. Nothing has been asked yet, so the next one is safe.
             match Self::greet_as_caller(me, tcp, target.expected) {
                 Ok(link) => return Ok(link),
-                Err(error) => last = error,
+                Err(error) => refused = Some(error),
             }
         }
-        Err(last)
+        Err(refused.unwrap_or(Error::Unreachable(unreachable)))
     }
 
     fn greet_as_caller(me: &Identity, mut tcp: TcpStream, expected: Option<DeviceId>) -> Result<Self, Error> {
@@ -153,8 +200,8 @@ impl Link {
         if let Some(expected) = expected.filter(|expected| *expected != id) {
             return Err(Error::WrongDevice { expected, found: id });
         }
-        let timeouts = tcp.try_clone()?;
-        Self::hello(me, Box::new(StreamOwned::new(tls, tcp)), id, &timeouts)
+        let same = tcp.try_clone()?;
+        Self::hello(me, Box::new(StreamOwned::new(tls, tcp)), id, same)
     }
 
     pub fn accept(me: &Identity, mut tcp: TcpStream, stop: &Stop) -> Result<Self, Error> {
@@ -172,16 +219,23 @@ impl Link {
             tls.complete_io(&mut tcp)?;
         }
         let id = proven_id(tls.peer_certificates())?;
-        let timeouts = tcp.try_clone()?;
-        Self::hello(me, Box::new(StreamOwned::new(tls, tcp)), id, &timeouts)
+        let same = tcp.try_clone()?;
+        Self::hello(me, Box::new(StreamOwned::new(tls, tcp)), id, same)
     }
 
-    fn hello(me: &Identity, mut stream: Box<dyn Stream>, id: DeviceId, tcp: &TcpStream) -> Result<Self, Error> {
-        write_message(&mut stream, &Hello { name: me.name.clone(), os: std::env::consts::OS.to_owned() })?;
+    fn hello(me: &Identity, mut stream: Box<dyn Stream>, id: DeviceId, tcp: TcpStream) -> Result<Self, Error> {
+        let form = Form::of_this_computer().word().to_owned();
+        write_message(&mut stream, &Hello { name: me.name.clone(), os: std::env::consts::OS.to_owned(), form })?;
         let hello: Hello = read_message(&mut stream)?;
-        set_timeouts(tcp, WORKING)?;
-        Ok(Self { stream, peer: Peer { id, name: clean(&hello.name), os: clean(&hello.os) } })
+        set_timeouts(&tcp, WORKING)?;
+        let peer = Peer { id, name: clean(&hello.name), os: clean(&hello.os), form: Form::from_word(&hello.form) };
+        Ok(Self { stream, peer, tcp })
     }
+}
+
+/// Who is at `target`. Asks nothing of the person there.
+pub fn meet(me: &Identity, target: &Target) -> Result<Peer, Error> {
+    Link::connect(me, target, &Stop::default()).map(|link| link.peer)
 }
 
 fn prepare(tcp: &TcpStream) -> io::Result<()> {

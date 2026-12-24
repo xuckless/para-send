@@ -1,6 +1,5 @@
 use std::{
     io::{self, IsTerminal, Write},
-    net::{SocketAddr, ToSocketAddrs},
     path::{Path, PathBuf},
     process::ExitCode,
     sync::{Arc, Mutex, PoisonError},
@@ -9,8 +8,8 @@ use std::{
 
 use clap::{Parser, Subcommand};
 use para_send_core::{
-    Error, Event, Identity, Kind, PORT, Peer, Question, Receiver, Source, Stop, Target, Trust, announce, browse, bytes,
-    clean, collect, pair, resolve, send, send_text, this_computer, total_size,
+    Error, Event, Identity, Kind, Limits, PORT, Peer, Question, Receiver, Source, Stop, Target, Trust, announce,
+    browse, bytes, clean, collect, pair, resolve, send, send_text, this_computer, total_size,
 };
 
 /// Send files between your computers over the local network.
@@ -89,7 +88,7 @@ fn run(args: Args) -> Result<(), Error> {
         }
         Command::Pair { device } => {
             let target = find(&device, &me, &trust)?;
-            match pair(&me, &trust, &target, &Stop::default(), |peer, code| confirm(&same_code(peer, code)))? {
+            match pair(&me, &trust, &target, &Stop::default(), |peer, code, _| confirm(&same_code(peer, code)))? {
                 Some(peer) => println!("Paired with {}.", peer.name),
                 None => println!("Not paired."),
             }
@@ -116,6 +115,7 @@ fn run(args: Args) -> Result<(), Error> {
 }
 
 fn receive(me: Arc<Identity>, trust: Trust, destination: PathBuf, port: u16) -> Result<(), Error> {
+    std::fs::create_dir_all(&destination)?;
     let listener = this_computer::listen(port)?;
     let port = listener.local_addr()?.port();
     let _visible = announce(&me, port)?;
@@ -124,7 +124,7 @@ fn receive(me: Arc<Identity>, trust: Trust, destination: PathBuf, port: u16) -> 
         me,
         trust,
         destination: Box::new(move || destination.clone()),
-        ask: Box::new(|question| {
+        ask: Box::new(|question, _| {
             confirm(&match question {
                 Question::SameCode { peer, code } => same_code(peer, code),
                 Question::AcceptText { peer, text } => {
@@ -151,17 +151,17 @@ fn receive(me: Arc<Identity>, trust: Trust, destination: PathBuf, port: u16) -> 
                 eprintln!("{}: {error}", peer.map_or("a connection", |peer| &peer.name));
             }
         }),
+        limits: Limits::default(),
     };
     Arc::new(receiver).serve(&listener)
 }
 
 fn find(device: &str, me: &Identity, trust: &Trust) -> Result<Target, Error> {
-    let address = device.parse().ok().map(|ip| SocketAddr::new(ip, PORT));
-    if let Some(address) = address {
-        return Ok(Target { addresses: vec![address], expected: None });
-    }
-    if let Ok(addresses) = device.to_socket_addrs() {
-        return Ok(Target { addresses: addresses.collect(), expected: None });
+    // A bare name is first looked for nearby: some networks answer for any name at all.
+    if device.contains(['.', ':'])
+        && let Some(target) = Target::at(device)
+    {
+        return Ok(target);
     }
     let mut found = browse(LOOKING)?;
     found.retain(|found| found.id != me.id);

@@ -1,13 +1,17 @@
 //! What a transfer contains. Names from the network become paths only through [`check`].
 
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt as _;
 use std::{
     collections::HashSet,
-    fs, io,
+    fs::{self, Metadata},
+    io,
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
 
 use serde::{Deserialize, Serialize};
+use unicode_normalization::UnicodeNormalization as _;
 
 use crate::Error;
 
@@ -26,7 +30,25 @@ pub enum Kind {
         size: u64,
         /// Milliseconds since 1970.
         modified: Option<u64>,
+        #[serde(default)]
+        executable: bool,
     },
+}
+
+impl Kind {
+    /// `None` for what can't be sent: links, sockets, devices.
+    pub(crate) fn of(about: &Metadata) -> Option<Self> {
+        #[cfg(unix)]
+        let executable = about.permissions().mode() & 0o111 != 0;
+        #[cfg(not(unix))]
+        let executable = false;
+        if about.is_dir() {
+            return Some(Self::Folder);
+        }
+        let since_1970 = about.modified().ok().and_then(|time| time.duration_since(UNIX_EPOCH).ok());
+        let modified = since_1970.map(|time| time.as_millis() as u64);
+        about.is_file().then_some(Self::File { size: about.len(), modified, executable })
+    }
 }
 
 /// An entry and where it is on this computer.
@@ -59,8 +81,11 @@ pub fn collect(paths: &[PathBuf]) -> Result<Collected, Error> {
         waiting.push((name, full));
     }
     while let Some((path, from)) = waiting.pop() {
-        let about = fs::symlink_metadata(&from)?;
-        let kind = if about.is_dir() {
+        let Some(kind) = Kind::of(&fs::symlink_metadata(&from)?) else {
+            found.skipped.push(from);
+            continue;
+        };
+        if kind == Kind::Folder {
             for child in fs::read_dir(&from)? {
                 let child = child?;
                 match child.file_name().to_str() {
@@ -68,14 +93,7 @@ pub fn collect(paths: &[PathBuf]) -> Result<Collected, Error> {
                     None => found.skipped.push(child.path()),
                 }
             }
-            Kind::Folder
-        } else if about.is_file() {
-            let since_1970 = about.modified().ok().and_then(|time| time.duration_since(UNIX_EPOCH).ok());
-            Kind::File { size: about.len(), modified: since_1970.map(|time| time.as_millis() as u64) }
-        } else {
-            found.skipped.push(from);
-            continue;
-        };
+        }
         found.sources.push(Source { entry: Entry { path, kind }, from });
     }
     // The same things in the same order each time, so that sending again resumes. Puts a folder before its contents.
@@ -90,41 +108,90 @@ pub fn total_size<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> Option<u6
     })
 }
 
-/// What one name in a path may not contain on this OS. `\` and `:` lead out of the folder on Windows only.
-const FORBIDDEN: &[char] =
-    if cfg!(windows) { &['\0', '/', '\\', ':', '<', '>', '"', '|', '?', '*'] } else { &['\0', '/'] };
+/// What an OS makes of a name.
+struct Rules {
+    /// Can't be in a name. Replaced, as the file is still wanted.
+    replaced: &'static [char],
+    /// Names opened as a device, with any extension.
+    devices: &'static [&'static str],
+    /// Whether control characters, and a dot or space at the end, are taken away or refused.
+    is_strict: bool,
+    ignores_case: bool,
+    /// Whether two ways to write one accent are one name.
+    ignores_composition: bool,
+}
 
-/// Windows opens these as devices, with any extension.
-const DEVICES: &[&str] = if cfg!(windows) {
-    &[
+const WINDOWS: Rules = Rules {
+    replaced: &['\\', ':', '<', '>', '"', '|', '?', '*'],
+    devices: &[
         "con", "prn", "aux", "nul", "conin$", "conout$", "com1", "com2", "com3", "com4", "com5", "com6", "com7",
-        "com8", "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
-    ]
+        "com8", "com9", "com¹", "com²", "com³", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+        "lpt¹", "lpt²", "lpt³",
+    ],
+    is_strict: true,
+    ignores_case: true,
+    ignores_composition: false,
+};
+const LINUX: Rules =
+    Rules { replaced: &[], devices: &[], is_strict: false, ignores_case: false, ignores_composition: false };
+const MAC: Rules = Rules { ignores_case: true, ignores_composition: true, ..LINUX };
+
+const HERE: Rules = if cfg!(windows) {
+    WINDOWS
+} else if cfg!(target_os = "macos") {
+    MAC
 } else {
-    &[]
+    LINUX
 };
 
-/// Two names that differ only in case are one file here, so the second would silently replace the first.
-const CASE_IS_IGNORED: bool = cfg!(any(windows, target_os = "macos"));
-
-/// Accepts only a list that stays inside the folder it is received into, with no two entries in one place. Answers
-/// its size.
-pub(crate) fn check(entries: &[Entry]) -> Result<u64, Error> {
-    let mut places = HashSet::new();
-    for Entry { path, .. } in entries {
-        let safe = path.split('/').all(|name| {
-            let stem = name.split('.').next().unwrap_or(name).trim_end().to_lowercase();
-            !matches!(name, "" | "." | "..")
-                && !name.contains(FORBIDDEN)
-                && !(cfg!(windows) && (name.ends_with(['.', ' ']) || name.chars().any(char::is_control)))
-                && !DEVICES.contains(&stem.as_str())
-        });
-        let place = if CASE_IS_IGNORED { path.to_lowercase() } else { path.clone() };
-        if !safe || !places.insert(place) {
-            return Err(Error::UnsafePath(path.clone()));
+impl Rules {
+    /// `name` as it can be written here. `None` when it would lead out of its folder, whatever is done to it.
+    fn local(&self, name: &str) -> Option<String> {
+        if matches!(name, "" | "." | "..") || name.contains(['\0', '/']) {
+            return None;
         }
+        let bad = |c: char| self.replaced.contains(&c) || (self.is_strict && c.is_control());
+        let mut local = name.replace(bad, "_");
+        if self.is_strict && local.ends_with(['.', ' ']) {
+            local.push('_');
+        }
+        let stem = local.split('.').next().unwrap_or(&local).trim_end().to_lowercase();
+        if self.devices.contains(&stem.as_str()) {
+            local.insert(0, '_');
+        }
+        Some(local)
     }
-    total_size(entries).ok_or(Error::ImpossibleSize)
+
+    /// The same for two paths that are one place here.
+    fn place(&self, path: &str) -> String {
+        let path = if self.ignores_composition { path.nfd().collect() } else { path.to_owned() };
+        if self.ignores_case { path.to_lowercase() } else { path }
+    }
+}
+
+/// A list that stays inside the folder it is received into, with no two entries in one place.
+#[derive(Debug)]
+pub(crate) struct Checked {
+    /// For each entry, its path as it is written here.
+    pub paths: Vec<String>,
+    pub size: u64,
+}
+
+pub(crate) fn check(entries: &[Entry]) -> Result<Checked, Error> {
+    check_by(&HERE, entries)
+}
+
+fn check_by(rules: &Rules, entries: &[Entry]) -> Result<Checked, Error> {
+    let mut places = HashSet::new();
+    let paths = entries.iter().map(|Entry { path, .. }| {
+        let names: Option<Vec<_>> = path.split('/').map(|name| rules.local(name)).collect();
+        names
+            .map(|names| names.join("/"))
+            .filter(|local| places.insert(rules.place(local)))
+            .ok_or_else(|| Error::UnsafePath(path.clone()))
+    });
+    let paths = paths.collect::<Result<_, _>>()?;
+    Ok(Checked { paths, size: total_size(entries).ok_or(Error::ImpossibleSize)? })
 }
 
 /// A name nothing in `dir` has: `photo.jpg`, `photo (2).jpg`, `photo (3).jpg`…
@@ -151,32 +218,57 @@ mod tests {
     use super::*;
 
     fn file(path: &str, size: u64) -> Entry {
-        Entry { path: path.to_owned(), kind: Kind::File { size, modified: None } }
+        Entry { path: path.to_owned(), kind: Kind::File { size, modified: None, executable: false } }
     }
 
+    /// What each OS writes for a list, or `None` when the list is refused.
     #[test]
     fn only_lists_that_stay_inside_are_accepted() {
-        for (name, paths, accepted) in [
-            ("nothing", &[][..], true),
-            ("a file", &["a.txt"], true),
-            ("nested", &["a", "a/b", "a/b/c.txt"], true),
-            ("dots in names", &["..a", "a..b", ".hidden", "a/..."], !cfg!(windows)),
-            ("up", &[".."], false),
-            ("up from inside", &["a/../../b"], false),
-            ("absolute", &["/etc/passwd"], false),
-            ("here", &["./a"], false),
-            ("empty", &[""], false),
-            ("empty name inside", &["a//b"], false),
-            ("trailing slash", &["a/"], false),
-            ("nul", &["a\0b"], false),
-            ("twice", &["a", "a"], false),
-            ("differs in case", &["a", "A"], !CASE_IS_IGNORED),
-            ("backslash", &["..\\a"], !cfg!(windows)),
-            ("drive or stream", &["c:a"], !cfg!(windows)),
-            ("device", &["NUL.txt"], !cfg!(windows)),
+        for (name, paths, linux, mac, windows) in [
+            ("nothing", &[][..], Some(""), Some(""), Some("")),
+            (
+                "nested",
+                &["a", "a/b", "a/b/c.txt"],
+                Some("a a/b a/b/c.txt"),
+                Some("a a/b a/b/c.txt"),
+                Some("a a/b a/b/c.txt"),
+            ),
+            (
+                "dots in names",
+                &["..a", "a..b", ".hidden"],
+                Some("..a a..b .hidden"),
+                Some("..a a..b .hidden"),
+                Some("..a a..b .hidden"),
+            ),
+            ("up", &[".."], None, None, None),
+            ("up from inside", &["a/../../b"], None, None, None),
+            ("absolute", &["/etc/passwd"], None, None, None),
+            ("here", &["./a"], None, None, None),
+            ("empty", &[""], None, None, None),
+            ("empty name inside", &["a//b"], None, None, None),
+            ("trailing slash", &["a/"], None, None, None),
+            ("nul", &["a\0b"], None, None, None),
+            ("twice", &["a", "a"], None, None, None),
+            ("differs in case", &["a", "A"], Some("a A"), None, None),
+            (
+                "differs in how é is written",
+                &["\u{e9}", "e\u{301}"],
+                Some("\u{e9} e\u{301}"),
+                None,
+                Some("\u{e9} e\u{301}"),
+            ),
+            ("up, the Windows way", &["..\\a"], Some("..\\a"), Some("..\\a"), Some(".._a")),
+            ("drive or stream", &["c:a"], Some("c:a"), Some("c:a"), Some("c_a")),
+            ("device", &["NUL.txt"], Some("NUL.txt"), Some("NUL.txt"), Some("_NUL.txt")),
+            ("device, hidden by a space", &["aux .c"], Some("aux .c"), Some("aux .c"), Some("_aux .c")),
+            ("dots at the end", &["a/..."], Some("a/..."), Some("a/..."), Some("a/..._")),
+            ("one name after replacing", &["a?", "a*"], Some("a? a*"), Some("a? a*"), None),
         ] {
             let entries: Vec<_> = paths.iter().map(|path| file(path, 1)).collect();
-            assert_eq!(check(&entries).is_ok(), accepted, "{name}");
+            for (os, rules, expected) in [("linux", LINUX, linux), ("mac", MAC, mac), ("windows", WINDOWS, windows)] {
+                let got = check_by(&rules, &entries).ok().map(|checked| checked.paths.join(" "));
+                assert_eq!(got.as_deref(), expected, "{name} on {os}");
+            }
         }
         assert!(matches!(check(&[file("a", u64::MAX), file("b", 1)]), Err(Error::ImpossibleSize)));
     }
