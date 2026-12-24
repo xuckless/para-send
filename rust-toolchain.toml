@@ -1,0 +1,5 @@
+# The same toolchain as Parallax. Bump only when Parallax bumps.
+[toolchain]
+channel = "1.100.0"
+profile = "minimal"
+components = ["rustfmt", "clippy"]
