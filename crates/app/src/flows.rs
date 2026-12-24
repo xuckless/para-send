@@ -14,8 +14,12 @@ use para_send_core::{
     Event, Form, Found, Identity, Limits, Question, Receiver, Stop, Target, Trust, collect, send, send_text,
 };
 use parallax::{
-    gpui::{ClipboardEntry, ClipboardItem, ExternalPaths, FileDropEvent, Modifiers, TestAppContext, VisualTestContext},
+    gpui::{
+        ClipboardEntry, ClipboardItem, ExternalPaths, FileDropEvent, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers,
+        TestAppContext, VisualTestContext,
+    },
     prelude::*,
+    widgets::Root,
 };
 use tempfile::TempDir;
 
@@ -88,7 +92,9 @@ fn app<'a>(other: &Other, cx: &'a mut TestAppContext) -> Here<'a> {
     let mut theme = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
         theme = theme::follow(window, cx);
-        Devices::new(hub.clone(), window, cx)
+        let devices = cx.new(|cx| Devices::new(hub.clone(), window, cx));
+        // As in the real windows: it is what makes Tab move.
+        Root::new(devices, window, cx)
     });
     cx.run_until_parked();
     Here { home, hub, cx, _theme: theme }
@@ -117,6 +123,19 @@ impl Here<'_> {
         self.cx.write_to_clipboard(item);
         self.cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" });
         self.cx.run_until_parked();
+    }
+
+    /// Presses keys and lets them go; the letting go is what presses a button.
+    fn press(&mut self, keys: &'static str) {
+        for key in keys.split(' ') {
+            let keystroke = Keystroke::parse(key).unwrap();
+            self.cx.simulate_event(KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            self.cx.simulate_event(KeyUpEvent { keystroke });
+        }
     }
 
     fn state(&self) -> JobState {
@@ -267,4 +286,42 @@ fn a_device_is_added_by_address_and_kept(cx: &mut TestAppContext) {
     here.hub = next_time;
     here.hub.update(here.cx, |hub, cx| hub.run(crate::hub::Errand::Files(vec![path]), device, cx));
     here.wait("the file", is_done);
+}
+
+#[parallax::gpui::test]
+fn text_that_arrives_is_ready_to_paste_and_shown_over_an_old_failure(cx: &mut TestAppContext) {
+    let other = Other::new(|| false);
+    let mut here = app(&other, cx);
+    here.paste(ClipboardItem::new_string("no thanks".to_owned()));
+    here.click_device();
+    here.wait("the decline", |hub| matches!(hub.jobs.first().map(|job| &job.state), Some(JobState::Failed(_))));
+
+    let me = here.hub.read_with(here.cx, |hub, _| hub.my_id()).unwrap();
+    let (target, caller) = (here.target(me), other.me.clone());
+    let sending = thread::spawn(move || send_text(&caller, &target, "hello", &Stop::default()).is_ok());
+    here.wait("the question", |hub| !hub.asks.is_empty());
+    let button = here.cx.debug_bounds("choice yes").unwrap().center();
+    here.cx.simulate_click(button, Modifiers::default());
+    here.wait("the text", |hub| hub.jobs.len() == 1 && is_done(hub));
+    assert!(sending.join().unwrap());
+    assert_eq!(here.cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("hello"));
+}
+
+#[parallax::gpui::test]
+fn everything_can_be_done_from_the_keyboard(cx: &mut TestAppContext) {
+    let other = Other::new(|| true);
+    let mut here = app(&other, cx);
+    here.paste(ClipboardItem::new_string("sent by keys".to_owned()));
+    here.press("tab enter");
+    here.wait("the text", is_done);
+    assert_eq!(*other.texts.lock().unwrap(), ["sent by keys"]);
+
+    let me = here.hub.read_with(here.cx, |hub, _| hub.my_id()).unwrap();
+    let (target, caller) = (here.target(me), other.me.clone());
+    let sending = thread::spawn(move || format!("{:?}", send_text(&caller, &target, "hello", &Stop::default())));
+    here.wait("the question", |hub| !hub.asks.is_empty());
+    // Past the device to "Decline", which comes before "Copy".
+    here.press("tab enter");
+    here.wait("the answer", |hub| hub.asks.is_empty());
+    assert_eq!(sending.join().unwrap(), "Err(Declined)");
 }

@@ -246,12 +246,7 @@ impl MainWindow {
             .flex_col()
             .gap(Space::Group.px(window, cx))
             .child(group(general, window, cx))
-            .child(titled(
-                "Elsewhere: computers this network can't show, over a VPN for one",
-                group(elsewhere, window, cx),
-                window,
-                cx,
-            ))
+            .child(titled("On another network, or a VPN: add by address", group(elsewhere, window, cx), window, cx))
             .when(!paired.is_empty(), |page| {
                 page.child(titled(
                     "Paired: these can send to you without asking",

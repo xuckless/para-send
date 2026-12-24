@@ -165,6 +165,7 @@ enum Signal {
         why: String,
     },
     Copied {
+        id: ThreadId,
         peer: Peer,
         text: String,
     },
@@ -527,9 +528,12 @@ impl Hub {
                 self.reckon_near();
             }
             Signal::Added(Err(why)) => self.adding = Adding::Failed(why),
-            Signal::Copied { peer, text } => {
+            Signal::Copied { id, peer, text } => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
-                cx.emit(News::Copied { from: peer.name });
+                cx.emit(News::Copied { from: peer.name.clone() });
+                let (device, title) = (self.device_of(peer), "text to paste".to_owned());
+                let state = JobState::Done { items: Vec::new(), left_out: 0 };
+                self.begin(Job { id, device, title, state, stop: Stop::default(), errand: None });
             }
             Signal::Paired => self.reread_paired(),
         }
@@ -650,7 +654,7 @@ fn relay(signals: &Signals, event: Event) {
             Signal::Arriving { id, peer: peer.clone(), title: titled(top_names(entries)), stop: stop.clone() }
         }
         Event::Received { items, .. } => Signal::Step(id, Step::Finished { items: items.to_vec(), left_out: 0 }),
-        Event::Text { peer, text } => Signal::Copied { peer: peer.clone(), text: text.to_owned() },
+        Event::Text { peer, text } => Signal::Copied { id, peer: peer.clone(), text: text.to_owned() },
         Event::Paired(_) => Signal::Paired,
         Event::Failed { error: Error::Stopped, .. } => Signal::Step(id, Step::Stopped),
         Event::Failed { peer: Some(peer), error } => {

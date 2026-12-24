@@ -96,6 +96,8 @@ fn start(only_copy: Option<SingleInstance>, cx: &mut App) {
         let shell = cx.global_mut::<Shell>();
         if matches!(shell.main, Showing::Window(window) if window.window_id() == closed) {
             shell.main = Showing::Nothing;
+            let hub = shell.hub.clone();
+            hub.update(cx, |hub, cx| hub.forget_finished(cx));
             cx.set_activation_policy(ActivationPolicy::Accessory);
         }
     })
