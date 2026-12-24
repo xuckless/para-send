@@ -107,8 +107,9 @@ const DEVICES: &[&str] = if cfg!(windows) {
 /// Two names that differ only in case are one file here, so the second would silently replace the first.
 const CASE_IS_IGNORED: bool = cfg!(any(windows, target_os = "macos"));
 
-/// Accepts only a list that stays inside the folder it is received into, with no two entries in one place.
-pub(crate) fn check(entries: &[Entry]) -> Result<(), Error> {
+/// Accepts only a list that stays inside the folder it is received into, with no two entries in one place. Answers
+/// its size.
+pub(crate) fn check(entries: &[Entry]) -> Result<u64, Error> {
     let mut places = HashSet::new();
     for Entry { path, .. } in entries {
         let safe = path.split('/').all(|name| {
@@ -123,7 +124,7 @@ pub(crate) fn check(entries: &[Entry]) -> Result<(), Error> {
             return Err(Error::UnsafePath(path.clone()));
         }
     }
-    total_size(entries).map(|_| ()).ok_or(Error::ImpossibleSize)
+    total_size(entries).ok_or(Error::ImpossibleSize)
 }
 
 /// A name nothing in `dir` has: `photo.jpg`, `photo (2).jpg`, `photo (3).jpg`…

@@ -26,13 +26,20 @@ pub(crate) enum Request {
     Send {
         entries: Vec<Entry>,
     },
+    Text {
+        text: String,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Answer {
     Declined,
-    /// For each entry, how many bytes of it are already here.
+    /// It can't be received here, whatever the person says.
+    Refused {
+        why: String,
+    },
+    /// For each entry, how many bytes of it are already here. Empty for text.
     Accepted {
         have: Vec<u64>,
     },
@@ -92,16 +99,6 @@ pub(crate) fn pump(
     Ok(())
 }
 
-/// Text another device chose, made safe to show: no control characters, no reversing the reading order, not endless.
-pub fn clean(text: &str) -> String {
-    text.chars()
-        .filter(|c| {
-            !c.is_control() && !matches!(c, '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-        })
-        .take(200)
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,18 +117,5 @@ mod tests {
             let got = format!("{:?}", read_message::<u8>(&mut &bytes[..]));
             assert!(got.starts_with(expected), "{name}: {got}");
         }
-    }
-
-    #[test]
-    fn cleaned_text_is_safe_to_show() {
-        for (name, text, expected) in [
-            ("plain", "Ali's Mac", "Ali's Mac"),
-            ("accents and scripts stay", "Zoë 電腦", "Zoë 電腦"),
-            ("terminal escape", "\x1b[2Jhi\r\n", "[2Jhi"),
-            ("reversed extension", "a\u{202e}gpj.exe", "agpj.exe"),
-        ] {
-            assert_eq!(clean(text), expected, "{name}");
-        }
-        assert_eq!(clean(&"a".repeat(1000)).len(), 200, "endless");
     }
 }

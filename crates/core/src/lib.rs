@@ -9,19 +9,23 @@ mod link;
 mod pair;
 mod receive;
 mod send;
+pub mod store;
+mod text;
+pub mod this_computer;
 mod trust;
 mod wire;
 
-pub use discovery::{Announcement, Found, announce, browse, resolve};
+pub use discovery::{Announcement, Found, Watch, announce, browse, resolve, watch};
 pub use entries::{Collected, Entry, Kind, Source, collect, total_size};
 pub use error::Error;
 pub use identity::{DeviceId, Identity};
-pub use link::{Peer, Target};
+pub use link::{ANSWER_WITHIN, Peer, Stop, Target};
 pub use pair::pair;
 pub use receive::{Event, Question, Receiver};
-pub use send::send;
+pub use send::{send, send_text};
+pub use text::{bytes, clean};
+pub use this_computer::Form;
 pub use trust::Trust;
-pub use wire::clean;
 
 /// Tried first when listening, so a device can be reached by address alone across a VPN.
 pub const PORT: u16 = 53420;

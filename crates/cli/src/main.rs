@@ -1,6 +1,6 @@
 use std::{
     io::{self, IsTerminal, Write},
-    net::{Ipv4Addr, SocketAddr, TcpListener, ToSocketAddrs},
+    net::{SocketAddr, ToSocketAddrs},
     path::{Path, PathBuf},
     process::ExitCode,
     sync::{Arc, Mutex, PoisonError},
@@ -9,20 +9,16 @@ use std::{
 
 use clap::{Parser, Subcommand};
 use para_send_core::{
-    Error, Event, Identity, Kind, PORT, Peer, Question, Receiver, Source, Target, Trust, announce, browse, clean,
-    collect, pair, resolve, send, total_size,
+    Error, Event, Identity, Kind, PORT, Peer, Question, Receiver, Source, Stop, Target, Trust, announce, browse, bytes,
+    clean, collect, pair, resolve, send, send_text, this_computer, total_size,
 };
 
 /// Send files between your computers over the local network.
+///
+/// PARA_SEND_HOME moves where the identity and paired devices are kept; PARA_SEND_NAME changes the name others see.
 #[derive(Parser)]
 #[command(version)]
 struct Args {
-    /// Where this device's identity and paired devices are kept
-    #[arg(long, global = true, env = "PARA_SEND_HOME")]
-    home: Option<PathBuf>,
-    /// The name other devices see [default: this computer's name]
-    #[arg(long, global = true, env = "PARA_SEND_NAME")]
-    name: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
@@ -51,6 +47,12 @@ enum Command {
         #[arg(required = true)]
         paths: Vec<PathBuf>,
     },
+    /// Send text or a link to a device's clipboard
+    Text {
+        /// Its name, the start of its id, or its address
+        device: String,
+        text: String,
+    },
     /// Show this device's name and id
     Id,
 }
@@ -68,16 +70,13 @@ fn main() -> ExitCode {
 }
 
 fn run(args: Args) -> Result<(), Error> {
-    let missing = |what| io::Error::other(format!("this system has no {what} folder; give one"));
-    let home = args.home.or_else(|| Some(dirs::data_dir()?.join("para-send"))).ok_or_else(|| missing("data"))?;
-    let name = args.name.unwrap_or_else(|| gethostname::gethostname().to_string_lossy().into_owned());
-    // A Mac's name ends in the network's suffix, which helps nobody.
-    let me = Arc::new(Identity::load(&home, name.trim_end_matches(".local").to_owned())?);
+    let home = this_computer::home()?;
+    let me = Arc::new(Identity::load(&home, this_computer::name())?);
     let trust = Trust::new(&home);
 
     match args.command {
         Command::Receive { to, port } => {
-            let destination = to.or_else(dirs::download_dir).ok_or_else(|| missing("downloads"))?;
+            let destination = to.map_or_else(this_computer::downloads, Ok)?;
             receive(me, trust, destination, port)
         }
         Command::List => {
@@ -90,7 +89,7 @@ fn run(args: Args) -> Result<(), Error> {
         }
         Command::Pair { device } => {
             let target = find(&device, &me, &trust)?;
-            match pair(&me, &trust, &target, |peer, code| confirm(&same_code(peer, code)))? {
+            match pair(&me, &trust, &target, &Stop::default(), |peer, code| confirm(&same_code(peer, code)))? {
                 Some(peer) => println!("Paired with {}.", peer.name),
                 None => println!("Not paired."),
             }
@@ -104,10 +103,11 @@ fn run(args: Args) -> Result<(), Error> {
             let size = size_of(&found.sources)?;
             let target = find(&device, &me, &trust)?;
             let mut progress = Progress::new(size);
-            send(&me, &target, &found.sources, |done| progress.show(done))?;
+            send(&me, &target, &found.sources, &Stop::default(), |done| progress.show(done))?;
             progress.finish();
             Ok(())
         }
+        Command::Text { device, text } => send_text(&me, &find(&device, &me, &trust)?, &text, &Stop::default()),
         Command::Id => {
             println!("{}\n{}", me.name, me.id);
             Ok(())
@@ -116,19 +116,20 @@ fn run(args: Args) -> Result<(), Error> {
 }
 
 fn receive(me: Arc<Identity>, trust: Trust, destination: PathBuf, port: u16) -> Result<(), Error> {
-    // Another copy may have the usual port; discovery tells others which one this is.
-    let listener =
-        TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).or_else(|_| TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)))?;
+    let listener = this_computer::listen(port)?;
     let port = listener.local_addr()?.port();
     let _visible = announce(&me, port)?;
     println!("{} is receiving into {} (port {port})", me.name, destination.display());
     let receiver = Receiver {
         me,
         trust,
-        destination,
+        destination: Box::new(move || destination.clone()),
         ask: Box::new(|question| {
             confirm(&match question {
                 Question::SameCode { peer, code } => same_code(peer, code),
+                Question::AcceptText { peer, text } => {
+                    format!("{} wants to send {} of text. Accept?", describe(peer), bytes(text.len() as u64))
+                }
                 Question::Accept { peer, entries, size } => {
                     let files = entries.iter().filter(|entry| matches!(entry.kind, Kind::File { .. })).count();
                     let first = entries.first().map(|entry| clean(&entry.path)).unwrap_or_default();
@@ -140,7 +141,9 @@ fn receive(me: Arc<Identity>, trust: Trust, destination: PathBuf, port: u16) -> 
         tell: Box::new(|event| match event {
             Event::Paired(peer) => println!("Paired with {}.", peer.name),
             // The sender's screen shows it; several arrivals at once would garble this one.
-            Event::Progress { .. } => {}
+            Event::Started { .. } | Event::Progress { .. } => {}
+            // A terminal has no clipboard of its own, so the text is the output.
+            Event::Text { peer, text } => println!("{}: {}", peer.name, clean(text)),
             Event::Received { peer, items } => {
                 items.iter().for_each(|item| println!("{} from {}", shown(item), peer.name));
             }
@@ -189,12 +192,6 @@ fn shown(path: &Path) -> String {
 
 fn size_of(sources: &[Source]) -> Result<u64, Error> {
     total_size(sources.iter().map(|source| &source.entry)).ok_or(Error::ImpossibleSize)
-}
-
-fn bytes(count: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "kB", "MB", "GB", "TB"];
-    let step = (count.max(1).ilog10() / 3).min(4);
-    format!("{:.*} {}", usize::from(step > 0), count as f64 / 1000f64.powi(step as i32), UNITS[step as usize])
 }
 
 struct Progress {

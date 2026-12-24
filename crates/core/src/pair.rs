@@ -4,7 +4,7 @@
 //! code instead of being able to search for one.
 
 use crate::{
-    DeviceId, Error, Identity, Peer, Target, Trust,
+    DeviceId, Error, Identity, Peer, Stop, Target, Trust,
     link::{Link, Stream},
     wire::{Request, read_message, write_message},
 };
@@ -15,16 +15,19 @@ pub fn pair(
     me: &Identity,
     trust: &Trust,
     target: &Target,
+    stop: &Stop,
     same: impl FnOnce(&Peer, &str) -> bool,
 ) -> Result<Option<Peer>, Error> {
-    let mut link = Link::connect(me, target)?;
-    let mine = nonce()?;
-    write_message(&mut link.stream, &Request::Pair { commitment: commit(&mine) })?;
-    let theirs: [u8; 32] = read_message(&mut link.stream)?;
-    write_message(&mut link.stream, &mine)?;
-    let code = code([&me.id, &link.peer.id], [&mine, &theirs]);
-    let said = same(&link.peer, &code);
-    settle(&mut link, trust, said).map(|paired| paired.then_some(link.peer))
+    stop.explain(|| {
+        let mut link = Link::connect(me, target, stop)?;
+        let mine = nonce()?;
+        write_message(&mut link.stream, &Request::Pair { commitment: commit(&mine) })?;
+        let theirs: [u8; 32] = read_message(&mut link.stream)?;
+        write_message(&mut link.stream, &mine)?;
+        let code = code([&me.id, &link.peer.id], [&mine, &theirs]);
+        let said = same(&link.peer, &code);
+        settle(&mut link, trust, said).map(|paired| paired.then_some(link.peer))
+    })
 }
 
 /// The other side of [`pair`], after the caller's commitment has arrived.
@@ -50,7 +53,8 @@ pub(crate) fn answer(
 fn settle(link: &mut Link, trust: &Trust, said: bool) -> Result<bool, Error> {
     let stream: &mut dyn Stream = &mut *link.stream;
     write_message(stream, &said)?;
-    let paired = said && read_message::<bool>(stream)?;
+    // Someone who said no hangs up at once, which can arrive as a lost connection: only a yes is a yes.
+    let paired = said && matches!(read_message(stream), Ok(true));
     if paired {
         trust.add(&link.peer)?;
     }

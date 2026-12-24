@@ -9,8 +9,8 @@ use std::{
 };
 
 use crate::{
-    Entry, Error, Identity, Kind, Peer, Trust,
-    entries::{check, free_name, total_size},
+    Entry, Error, Identity, Kind, Peer, Stop, Trust,
+    entries::{check, free_name},
     link::Link,
     pair,
     wire::{Answer, Finished, Request, pump, read_message, write_message},
@@ -20,18 +20,40 @@ use crate::{
 #[derive(Debug)]
 pub enum Question<'a> {
     /// Does the other screen show this code?
-    SameCode { peer: &'a Peer, code: &'a str },
+    SameCode {
+        peer: &'a Peer,
+        code: &'a str,
+    },
     /// A device that isn't paired wants to send this.
-    Accept { peer: &'a Peer, entries: &'a [Entry], size: u64 },
+    Accept {
+        peer: &'a Peer,
+        entries: &'a [Entry],
+        size: u64,
+    },
+    AcceptText {
+        peer: &'a Peer,
+        text: &'a str,
+    },
 }
 
 #[derive(Debug)]
 pub enum Event<'a> {
     Paired(&'a Peer),
+    /// Files are on their way. `stop` ends it from here.
+    Started {
+        peer: &'a Peer,
+        entries: &'a [Entry],
+        size: u64,
+        stop: &'a Stop,
+    },
     Progress {
         peer: &'a Peer,
         done: u64,
         size: u64,
+    },
+    Text {
+        peer: &'a Peer,
+        text: &'a str,
     },
     /// Everything arrived and was verified; these are the files and folders as they are now called.
     Received {
@@ -52,7 +74,8 @@ type Tell = dyn Fn(Event) + Send + Sync;
 pub struct Receiver {
     pub me: Arc<Identity>,
     pub trust: Trust,
-    pub destination: PathBuf,
+    /// Where things land. Asked at the start of each transfer, so it can change in between.
+    pub destination: Box<dyn Fn() -> PathBuf + Send + Sync>,
     pub ask: Box<Ask>,
     pub tell: Box<Tell>,
 }
@@ -74,11 +97,12 @@ impl Receiver {
     }
 
     fn connection(&self, tcp: TcpStream) {
-        let mut link = match Link::accept(&self.me, tcp) {
+        let stop = Stop::default();
+        let mut link = match Link::accept(&self.me, tcp, &stop) {
             Ok(link) => link,
             Err(error) => return (self.tell)(Event::Failed { peer: None, error: &error }),
         };
-        let done = read_message(&mut link.stream).and_then(|request| match request {
+        let done = stop.explain(|| match read_message(&mut link.stream)? {
             Request::Pair { commitment } => {
                 let same = |peer: &Peer, code: &str| (self.ask)(Question::SameCode { peer, code });
                 if pair::answer(&self.me, &self.trust, &mut link, commitment, same)? {
@@ -86,27 +110,50 @@ impl Receiver {
                 }
                 Ok(())
             }
-            Request::Send { entries } => self.receive(&mut link, &entries),
+            Request::Send { entries } => self.receive(&mut link, &entries, &stop),
+            Request::Text { text } => {
+                let Link { stream, peer } = &mut link;
+                if !self.welcome(peer, Question::AcceptText { peer, text: &text })? {
+                    return write_message(stream, &Answer::Declined);
+                }
+                write_message(stream, &Answer::Accepted { have: Vec::new() })?;
+                (self.tell)(Event::Text { peer, text: &text });
+                Ok(())
+            }
         });
         if let Err(error) = done {
             (self.tell)(Event::Failed { peer: Some(&link.peer), error: &error });
         }
     }
 
-    fn receive(&self, link: &mut Link, entries: &[Entry]) -> Result<(), Error> {
-        check(entries)?;
-        let size = total_size(entries).ok_or(Error::ImpossibleSize)?;
+    /// Who may send: a paired device always, anyone else when the person says so.
+    fn welcome(&self, peer: &Peer, question: Question) -> Result<bool, Error> {
+        Ok(self.trust.all()?.contains_key(&peer.id) || (self.ask)(question))
+    }
+
+    fn receive(&self, link: &mut Link, entries: &[Entry], stop: &Stop) -> Result<(), Error> {
         let Link { stream, peer } = link;
-        // Who may send: a paired device always, anyone else when the person says so.
-        if !self.trust.all()?.contains_key(&peer.id) && !(self.ask)(Question::Accept { peer, entries, size }) {
-            return write_message(stream, &Answer::Declined);
-        }
-
-        let staging = Staging::open(&self.destination, peer, entries)?;
-        let have = staging.prepare(entries)?;
+        let ready = check(entries).and_then(|size| {
+            if !self.welcome(peer, Question::Accept { peer, entries, size })? {
+                return Ok(None);
+            }
+            let staging = Staging::open(&(self.destination)(), peer, entries)?;
+            let have = staging.prepare(entries, size)?;
+            Ok(Some((size, staging, have)))
+        });
+        let (size, staging, have) = match ready {
+            Ok(Some(ready)) => ready,
+            Ok(None) => return write_message(stream, &Answer::Declined),
+            Err(error) => {
+                write_message(stream, &Answer::Refused { why: error.to_string() })?;
+                return Err(error);
+            }
+        };
         write_message(stream, &Answer::Accepted { have: have.clone() })?;
+        (self.tell)(Event::Started { peer, entries, size, stop });
 
-        let mut done = 0;
+        let mut done = have.iter().sum();
+        (self.tell)(Event::Progress { peer, done, size });
         let mut damaged = Vec::new();
         for (index, (entry, have)) in entries.iter().zip(have).enumerate() {
             let Kind::File { size: length, modified } = entry.kind else { continue };
@@ -114,8 +161,6 @@ impl Receiver {
             let mut file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path)?;
             let mut hash = blake3::Hasher::new();
             pump(&mut file, &mut io::sink(), have, &mut hash, |_| {})?;
-            done += have;
-            (self.tell)(Event::Progress { peer, done, size });
             pump(stream, &mut file, length - have, &mut hash, |moved| {
                 done += moved;
                 (self.tell)(Event::Progress { peer, done, size });
@@ -166,7 +211,7 @@ impl Staging {
     }
 
     /// Makes the folders, and says how much of each file an earlier try left here.
-    fn prepare(&self, entries: &[Entry]) -> Result<Vec<u64>, Error> {
+    fn prepare(&self, entries: &[Entry], size: u64) -> Result<Vec<u64>, Error> {
         let mut have = Vec::with_capacity(entries.len());
         for entry in entries {
             let path = self.files.join(&entry.path);
@@ -185,6 +230,10 @@ impl Staging {
                     Err(error) => return Err(error.into()),
                 },
             });
+        }
+        let (needed, free) = (size - have.iter().sum::<u64>(), fs4::available_space(&self.folder)?);
+        if needed > free {
+            return Err(Error::NoSpace { needed, free });
         }
         Ok(have)
     }

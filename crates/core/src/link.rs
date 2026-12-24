@@ -2,8 +2,8 @@
 
 use std::{
     io::{self, Read, Write},
-    net::{SocketAddr, TcpStream},
-    sync::Arc,
+    net::{Shutdown, SocketAddr, TcpStream},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
@@ -18,8 +18,8 @@ use rustls::{
 };
 
 use crate::{
-    DeviceId, Error, Identity,
-    wire::{Hello, clean, read_message, write_message},
+    DeviceId, Error, Identity, clean,
+    wire::{Hello, read_message, write_message},
 };
 
 const ALPN: &[u8] = b"parasend/1";
@@ -28,6 +28,8 @@ const CONNECTING: Duration = Duration::from_secs(3);
 const GREETING: Duration = Duration::from_secs(10);
 /// Long enough for a person to answer a question, or for a disk to re-read a large partial file before resuming.
 const WORKING: Duration = Duration::from_secs(300);
+/// How long a person has to answer before the other side stops waiting for it.
+pub const ANSWER_WITHIN: Duration = Duration::from_secs(280);
 
 /// The device at the other end. The id is proven; the name and OS are only what it says.
 #[derive(Clone, Debug, PartialEq)]
@@ -45,6 +47,63 @@ pub struct Target {
     pub expected: Option<DeviceId>,
 }
 
+/// Ends one request from another thread, whatever it is waiting for.
+#[derive(Clone, Debug, Default)]
+pub struct Stop(Arc<Mutex<Stopping>>);
+
+#[derive(Debug, Default)]
+enum Stopping {
+    #[default]
+    NotConnected,
+    Connected(TcpStream),
+    Stopped,
+}
+
+impl Stop {
+    pub fn stop(&self) {
+        let before = std::mem::replace(&mut *self.state(), Stopping::Stopped);
+        if let Stopping::Connected(tcp) = before {
+            // Wakes the thread blocked on it. Already closed is as good.
+            let _ = tcp.shutdown(Shutdown::Both);
+        }
+    }
+
+    fn watch(&self, tcp: &TcpStream) -> Result<(), Error> {
+        let mut state = self.state();
+        if matches!(*state, Stopping::Stopped) {
+            return Err(Error::Stopped);
+        }
+        *state = Stopping::Connected(tcp.try_clone()?);
+        Ok(())
+    }
+
+    /// Runs a request, then lets go of its connection, and says who ended it when it ended early.
+    pub(crate) fn explain<T>(&self, request: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+        use io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, NotConnected, UnexpectedEof};
+        let done = request();
+        let mut state = self.state();
+        if matches!(*state, Stopping::Connected(_)) {
+            *state = Stopping::NotConnected;
+        }
+        done.map_err(|error| match error {
+            _ if matches!(*state, Stopping::Stopped) => Error::Stopped,
+            Error::Io(cause)
+                if matches!(
+                    cause.kind(),
+                    BrokenPipe | ConnectionAborted | ConnectionReset | NotConnected | UnexpectedEof
+                ) =>
+            {
+                Error::HungUp
+            }
+            other => other,
+        })
+    }
+
+    fn state(&self) -> MutexGuard<'_, Stopping> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 pub(crate) trait Stream: Read + Write + Send {}
 impl<T: Read + Write + Send> Stream for T {}
 
@@ -54,15 +113,24 @@ pub(crate) struct Link {
 }
 
 impl Link {
-    pub fn connect(me: &Identity, target: &Target) -> Result<Self, Error> {
-        let mut last = io::Error::from(io::ErrorKind::AddrNotAvailable);
+    pub fn connect(me: &Identity, target: &Target, stop: &Stop) -> Result<Self, Error> {
+        let mut last = Error::from(io::Error::from(io::ErrorKind::AddrNotAvailable));
         for address in &target.addresses {
-            match TcpStream::connect_timeout(address, CONNECTING) {
-                Ok(tcp) => return Self::greet_as_caller(me, tcp, target.expected),
+            let tcp = match TcpStream::connect_timeout(address, CONNECTING) {
+                Ok(tcp) => tcp,
+                Err(error) => {
+                    last = error.into();
+                    continue;
+                }
+            };
+            stop.watch(&tcp)?;
+            // Someone else may answer at one of its addresses. Nothing has been asked yet, so the next one is safe.
+            match Self::greet_as_caller(me, tcp, target.expected) {
+                Ok(link) => return Ok(link),
                 Err(error) => last = error,
             }
         }
-        Err(last.into())
+        Err(last)
     }
 
     fn greet_as_caller(me: &Identity, mut tcp: TcpStream, expected: Option<DeviceId>) -> Result<Self, Error> {
@@ -89,7 +157,8 @@ impl Link {
         Self::hello(me, Box::new(StreamOwned::new(tls, tcp)), id, &timeouts)
     }
 
-    pub fn accept(me: &Identity, mut tcp: TcpStream) -> Result<Self, Error> {
+    pub fn accept(me: &Identity, mut tcp: TcpStream, stop: &Stop) -> Result<Self, Error> {
+        stop.watch(&tcp)?;
         prepare(&tcp)?;
         let any = Arc::new(AnyDevice(rustls::crypto::aws_lc_rs::default_provider().into()));
         let mut config = ServerConfig::builder_with_provider(any.0.clone())

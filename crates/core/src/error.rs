@@ -30,6 +30,14 @@ pub enum Error {
     Ambiguous(String),
     #[error("the other device declined")]
     Declined,
+    #[error("the other device can't take it: {0}")]
+    Refused(String),
+    #[error("stopped")]
+    Stopped,
+    #[error("the other device stopped, or the connection was lost; send again to carry on from here")]
+    HungUp,
+    #[error("not enough space: {needed} bytes needed, {free} free")]
+    NoSpace { needed: u64, free: u64 },
     #[error("the other device wants to resume from an impossible place")]
     BadResume,
     #[error("two of the things to send are both called \"{0}\"; rename one or send them separately")]

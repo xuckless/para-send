@@ -10,7 +10,9 @@ use std::{
     thread,
 };
 
-use para_send_core::{Error, Event, Identity, Question, Receiver, Source, Target, Trust, collect, pair, send};
+use para_send_core::{
+    Error, Event, Identity, Question, Receiver, Source, Stop, Target, Trust, collect, pair, send, send_text,
+};
 use tempfile::TempDir;
 
 struct Device {
@@ -40,17 +42,22 @@ impl Device {
         let receiver = Arc::new(Receiver {
             me: self.me.clone(),
             trust: self.trust(),
-            destination: self.inbox(),
+            destination: Box::new({
+                let inbox = self.inbox();
+                move || inbox.clone()
+            }),
             ask: Box::new(move |question| {
                 let _ = said.send(match question {
                     Question::SameCode { code, .. } => format!("code {code}"),
+                    Question::AcceptText { peer, .. } => format!("accept text from {}", peer.name),
                     Question::Accept { peer, size, .. } => format!("accept {size} from {}", peer.name),
                 });
                 yes
             }),
             tell: Box::new(move |event| {
                 let _ = told.send(match event {
-                    Event::Progress { .. } => return,
+                    Event::Progress { .. } | Event::Started { .. } => return,
+                    Event::Text { text, .. } => format!("text {text}"),
                     Event::Paired(peer) => format!("paired {}", peer.name),
                     Event::Received { items, .. } => format!("received {}", items.len()),
                     Event::Failed { error, .. } => format!("failed {error:?}"),
@@ -115,14 +122,14 @@ fn a_stranger_is_asked_about_and_nothing_is_overwritten() {
     let sources = things(from.path(), 700_000);
 
     let (target, heard) = b.receive(false);
-    assert!(matches!(send(&a.me, &target, &sources, |_| {}), Err(Error::Declined)));
+    assert!(matches!(send(&a.me, &target, &sources, &Stop::default(), |_| {}), Err(Error::Declined)));
     assert_eq!(heard.recv().unwrap(), "accept 700005 from a");
     assert!(!b.inbox().exists(), "a declined transfer leaves nothing");
 
     let (target, heard) = b.receive(true);
     let mut last = 0;
     for _ in 0..2 {
-        send(&a.me, &target, &sources, |done| last = done).unwrap();
+        send(&a.me, &target, &sources, &Stop::default(), |done| last = done).unwrap();
         assert_eq!(heard.recv().unwrap(), "accept 700005 from a");
         assert_eq!(heard.recv().unwrap(), "received 2");
     }
@@ -151,26 +158,26 @@ fn a_cut_transfer_resumes_and_damage_is_caught() {
     let cut = || Target { addresses: vec![cut_after(2_000_000, target.addresses[0])], ..target.clone() };
     let wait_for_failure = || while !heard.recv().unwrap().starts_with("failed") {};
 
-    assert!(send(&a.me, &cut(), &sources, |_| {}).is_err());
+    assert!(send(&a.me, &cut(), &sources, &Stop::default(), |_| {}).is_err());
     wait_for_failure();
     assert!(!b.inbox().join("big.bin").exists(), "a partial file is not shown as received");
     let mut first = None;
-    send(&a.me, &target, &sources, |done| first = first.or(Some(done))).unwrap();
+    send(&a.me, &target, &sources, &Stop::default(), |done| first = first.or(Some(done))).unwrap();
     assert!(first.unwrap() > 1_000_000, "resumed at {first:?}");
     assert_eq!(fs::read(b.inbox().join("big.bin")).unwrap(), fs::read(from.path().join("big.bin")).unwrap());
 
-    assert!(send(&a.me, &cut(), &sources, |_| {}).is_err());
+    assert!(send(&a.me, &cut(), &sources, &Stop::default(), |_| {}).is_err());
     wait_for_failure();
     let broken = partial(&b.inbox()).join("big.bin");
     let mut bytes = fs::read(&broken).unwrap();
     bytes[10] ^= 1;
     fs::write(&broken, bytes).unwrap();
-    match send(&a.me, &target, &sources, |_| {}) {
+    match send(&a.me, &target, &sources, &Stop::default(), |_| {}) {
         Err(Error::ArrivedDamaged(names)) => assert_eq!(names, ["big.bin"]),
         other => panic!("{other:?}"),
     }
     assert!(!b.inbox().join("big (2).bin").exists(), "a damaged file is not shown as received");
-    send(&a.me, &target, &sources, |_| {}).unwrap();
+    send(&a.me, &target, &sources, &Stop::default(), |_| {}).unwrap();
     assert_eq!(fs::read(b.inbox().join("big (2).bin")).unwrap(), fs::read(from.path().join("big.bin")).unwrap());
 }
 
@@ -181,7 +188,7 @@ fn pairing_needs_both_people_and_then_sending_needs_neither() {
         let (a, b) = (Device::new("a"), Device::new("b"));
         let (target, heard) = b.receive(answerer_says);
         let shown = Mutex::new(String::new());
-        let paired = pair(&a.me, &a.trust(), &target, |_, code| {
+        let paired = pair(&a.me, &a.trust(), &target, &Stop::default(), |_, code| {
             *shown.lock().unwrap() = format!("code {code}");
             caller_says
         });
@@ -196,7 +203,7 @@ fn pairing_needs_both_people_and_then_sending_needs_neither() {
         assert_eq!(b.trust().all().unwrap().contains_key(&a.me.id), both, "{case}: answerer's list");
 
         let from = tempfile::tempdir().unwrap();
-        send(&a.me, &target, &things(from.path(), 10), |_| {}).ok();
+        send(&a.me, &target, &things(from.path(), 10), &Stop::default(), |_| {}).ok();
         let first = heard.recv().unwrap();
         assert_eq!(first, if both { "received 2" } else { "accept 15 from a" }, "{case}");
     }
@@ -206,11 +213,17 @@ fn pairing_needs_both_people_and_then_sending_needs_neither() {
 fn another_device_at_the_address_gets_nothing() {
     let (a, b, impostor) = (Device::new("a"), Device::new("b"), Device::new("b"));
     let (at_impostor, heard) = impostor.receive(true);
-    let target = Target { expected: Some(b.me.id), ..at_impostor };
+    let target = Target { expected: Some(b.me.id), addresses: at_impostor.addresses.clone() };
     let from = tempfile::tempdir().unwrap();
-    let sent = send(&a.me, &target, &things(from.path(), 10), |_| {});
+    let sent = send(&a.me, &target, &things(from.path(), 10), &Stop::default(), |_| {});
     assert!(matches!(sent, Err(Error::WrongDevice { .. })), "{sent:?}");
     assert!(heard.recv().unwrap().starts_with("failed"));
+
+    // Claiming b's name and id must not keep others from reaching b either.
+    let (at_b, heard) = b.receive(true);
+    let both = Target { addresses: [at_impostor.addresses, at_b.addresses].concat(), expected: Some(b.me.id) };
+    send_text(&a.me, &both, "hi", &Stop::default()).unwrap();
+    assert_eq!(heard.iter().take(2).collect::<Vec<_>>(), ["accept text from a", "text hi"]);
 }
 
 #[test]
@@ -224,4 +237,41 @@ fn an_identity_is_kept_and_private() {
         let mode = fs::metadata(device.home.path().join("identity.pem")).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
     }
+}
+
+#[test]
+fn text_is_asked_about_like_files() {
+    let a = Device::new("a");
+    for (yes, expected) in [(false, "Err(Declined)"), (true, "Ok(())")] {
+        let b = Device::new("b");
+        let (target, heard) = b.receive(yes);
+        let sent = send_text(&a.me, &target, "https://example.com", &Stop::default());
+        assert_eq!(format!("{sent:?}"), expected);
+        assert_eq!(heard.recv().unwrap(), "accept text from a");
+        assert!(!yes || heard.recv().unwrap() == "text https://example.com");
+    }
+}
+
+#[test]
+fn the_sender_can_stop_and_hears_why_it_was_refused() {
+    let (a, b) = (Device::new("a"), Device::new("b"));
+    let from = tempfile::tempdir().unwrap();
+    let mut sources = things(from.path(), 5_000_000);
+    let (target, heard) = b.receive(true);
+
+    let stop = Stop::default();
+    let sent = send(&a.me, &target, &sources, &stop, |done| {
+        if done > 1_000_000 {
+            stop.stop();
+        }
+    });
+    assert!(matches!(sent, Err(Error::Stopped)), "stopped midway: {sent:?}");
+    assert_eq!(heard.recv().unwrap(), "accept 5000005 from a");
+    assert_eq!(heard.recv().unwrap(), "failed HungUp");
+    let sent = send(&a.me, &target, &sources, &stop, |_| {});
+    assert!(matches!(sent, Err(Error::Stopped)), "stopped before it began: {sent:?}");
+
+    sources[0].entry.path = "../outside".to_owned();
+    let sent = send(&a.me, &target, &sources, &Stop::default(), |_| {});
+    assert!(matches!(&sent, Err(Error::Refused(why)) if why.contains("outside")), "{sent:?}");
 }

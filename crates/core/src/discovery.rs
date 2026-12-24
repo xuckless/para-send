@@ -1,16 +1,27 @@
 //! Finding devices with mDNS. Everything heard here is a claim; only a connection proves an id.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, btree_map::Entry},
     net::SocketAddr,
+    thread,
     time::{Duration, Instant},
 };
 
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 
-use crate::{DeviceId, Error, Identity, Target, wire::clean};
+use crate::{DeviceId, Error, Form, Identity, Target, clean};
 
 const SERVICE: &str = "_parasend._tcp.local.";
+
+/// How often to look for networks joined or left. Looking costs the most of anything done at rest, so not the library's
+/// 5 seconds.
+const NETWORKS_CHECKED_EVERY_SECS: u32 = 30;
+
+fn daemon() -> Result<ServiceDaemon, Error> {
+    let daemon = ServiceDaemon::new()?;
+    daemon.set_ip_check_interval(NETWORKS_CHECKED_EVERY_SECS)?;
+    Ok(daemon)
+}
 
 /// This device is visible to others for as long as this lives.
 pub struct Announcement(ServiceDaemon);
@@ -27,10 +38,15 @@ impl Drop for Announcement {
 pub fn announce(me: &Identity, port: u16) -> Result<Announcement, Error> {
     let short = me.id.short();
     let id = me.id.to_string();
-    let about = [("id", id.as_str()), ("name", &me.name), ("os", std::env::consts::OS)];
+    let about = [
+        ("id", id.as_str()),
+        ("name", &me.name),
+        ("os", std::env::consts::OS),
+        ("form", Form::of_this_computer().word()),
+    ];
     let service =
         ServiceInfo::new(SERVICE, &short, &format!("{short}.local."), "", port, &about[..])?.enable_addr_auto();
-    let daemon = ServiceDaemon::new()?;
+    let daemon = daemon()?;
     daemon.register(service)?;
     Ok(Announcement(daemon))
 }
@@ -40,25 +56,89 @@ pub struct Found {
     pub id: DeviceId,
     pub name: String,
     pub os: String,
+    pub form: Form,
     pub addresses: Vec<SocketAddr>,
+}
+
+/// Who is there, kept up to date for as long as this lives.
+pub struct Watch(ServiceDaemon);
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        // Ends the thread too: its events stop. Failing means the daemon is already gone.
+        let _ = self.0.shutdown();
+    }
+}
+
+/// Calls `changed` with everyone who is there, from its own thread, each time that changes.
+pub fn watch(changed: impl Fn(Vec<Found>) + Send + 'static) -> Result<Watch, Error> {
+    let daemon = daemon()?;
+    let events = daemon.browse(SERVICE)?;
+    thread::Builder::new().spawn(move || {
+        let mut there = BTreeMap::new();
+        for event in events {
+            let before = there.clone();
+            hear(&mut there, event);
+            if there != before {
+                changed(devices(there.clone()));
+            }
+        }
+    })?;
+    Ok(Watch(daemon))
 }
 
 /// Listens for `time` and returns who is there.
 pub fn browse(time: Duration) -> Result<Vec<Found>, Error> {
     let end = Instant::now() + time;
-    let daemon = ServiceDaemon::new()?;
+    let daemon = daemon()?;
     let events = daemon.browse(SERVICE)?;
-    let mut found = BTreeMap::new();
+    let mut there = BTreeMap::new();
     while let Ok(event) = events.recv_deadline(end) {
-        let ServiceEvent::ServiceResolved(service) = event else { continue };
-        let says = |key| service.get_property_val_str(key).unwrap_or_default();
-        let Ok(id) = says("id").parse() else { continue };
-        let port = service.get_port();
-        let addresses = service.get_addresses_v4().into_iter().map(|ip| SocketAddr::from((ip, port))).collect();
-        found.insert(id, Found { id, name: clean(says("name")), os: clean(says("os")), addresses });
+        hear(&mut there, event);
     }
     daemon.shutdown()?;
-    Ok(found.into_values().collect())
+    Ok(devices(there))
+}
+
+/// One device for each id, however many announcements carry it: it may have restarted, or someone may be copying it.
+/// A connection tells which address is really the device's.
+fn devices(there: BTreeMap<String, Found>) -> Vec<Found> {
+    let mut devices = BTreeMap::<DeviceId, Found>::new();
+    for found in there.into_values() {
+        match devices.entry(found.id) {
+            Entry::Vacant(place) => {
+                place.insert(found);
+            }
+            Entry::Occupied(mut known) => known.get_mut().addresses.extend(found.addresses),
+        }
+    }
+    devices.into_values().collect()
+}
+
+/// Updates who is there, by the name their announcement has.
+fn hear(there: &mut BTreeMap<String, Found>, event: ServiceEvent) {
+    match event {
+        ServiceEvent::ServiceResolved(service) => {
+            let says = |key| service.get_property_val_str(key).unwrap_or_default();
+            let Ok(id) = says("id").parse() else { return };
+            let port = service.get_port();
+            let mut addresses: Vec<_> =
+                service.get_addresses_v4().into_iter().map(|ip| SocketAddr::from((ip, port))).collect();
+            addresses.sort();
+            let found = Found {
+                id,
+                name: clean(says("name")),
+                os: clean(says("os")),
+                form: Form::from_word(says("form")),
+                addresses,
+            };
+            there.insert(service.get_fullname().to_owned(), found);
+        }
+        ServiceEvent::ServiceRemoved(_, name) => {
+            there.remove(&name);
+        }
+        _ => {}
+    }
 }
 
 /// Which device the person means by `wanted`: a name, or the start of an id. A paired device's name means that device
@@ -84,10 +164,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn announcements_of_one_id_are_one_device() {
+        let found = |digit: &str, port: u16| Found {
+            id: digit.repeat(64).parse().unwrap(),
+            name: "Laptop".into(),
+            os: String::new(),
+            form: Form::Laptop,
+            addresses: vec![([10, 0, 0, 1], port).into()],
+        };
+        let there = [("x", found("a", 1)), ("x (2)", found("a", 2)), ("y", found("b", 3))];
+        let devices = devices(there.map(|(name, found)| (name.to_owned(), found)).into());
+        let ports: Vec<Vec<_>> =
+            devices.iter().map(|one| one.addresses.iter().map(SocketAddr::port).collect()).collect();
+        assert_eq!(ports, [vec![1, 2], vec![3]]);
+    }
+
+    #[test]
     fn a_name_means_the_paired_device_first() {
         let id = |digit: &str| digit.repeat(64).parse::<DeviceId>().unwrap();
-        let device =
-            |digit, name: &str| Found { id: id(digit), name: name.into(), os: String::new(), addresses: vec![] };
+        let device = |digit, name: &str| Found {
+            id: id(digit),
+            name: name.into(),
+            os: String::new(),
+            form: Form::Laptop,
+            addresses: vec![],
+        };
         let (a, b) = (device("a", "Laptop"), device("b", "Laptop"));
         let none = BTreeMap::new();
         let paired_a = BTreeMap::from([(id("a"), "Laptop".to_owned())]);
