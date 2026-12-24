@@ -23,3 +23,7 @@ parallax-notifications = "0.10"
 parallax-style = "0.10"
 parallax-tray-icon = "0.10"
 serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+parallax = { version = "0.10", features = ["test-support"] }
+tempfile = "3.27.0"

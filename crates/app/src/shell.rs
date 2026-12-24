@@ -20,7 +20,7 @@ use parallax_tray_icon::{
 
 use crate::{
     devices,
-    hub::{Hub, News},
+    hub::{Hub, News, Place},
     popover::{self, Popover},
     theme,
     window::{self, MainWindow},
@@ -101,7 +101,12 @@ fn start(only_copy: Option<SingleInstance>, cx: &mut App) {
     })
     .detach();
 
-    let hub = cx.new(Hub::new);
+    let hub = cx.new(|cx| {
+        let mut hub = Hub::new(Place::of_this_computer(), cx);
+        hub.appear();
+        hub
+    });
+    let is_new = hub.read(cx).is_new;
     cx.subscribe(&hub, |_, news, cx| announce(news, cx)).detach();
     cx.set_global(Shell {
         hub,
@@ -126,8 +131,9 @@ fn start(only_copy: Option<SingleInstance>, cx: &mut App) {
             shell._tray = tray.inspect_err(|error| log::warn!("no tray icon: {error}")).ok();
             shell._shortcut = shortcut.inspect_err(|error| log::warn!("no shortcut: {error}")).ok();
             shell.starts_at_login = at_login.unwrap_or(false);
-            // Without a tray the app would be running with nothing to show for it.
-            if !has_tray {
+            // Without a tray the app would be running with nothing to show for it; and the first time, nobody knows to
+            // look for the icon.
+            if !has_tray || is_new {
                 open_window(cx);
             }
         });

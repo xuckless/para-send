@@ -4,7 +4,7 @@
 use para_send_core::{Form, bytes};
 use parallax::{gpui::relative, icons::icon, prelude::*};
 
-use crate::hub::{Job, JobState};
+use crate::hub::{Errand, Job, JobState};
 
 /// The proportions of a drawing, in pixels. To draw another form: a row in [`drawing_of`].
 struct Drawing {
@@ -90,11 +90,16 @@ pub fn status(job: &Job) -> String {
         JobState::Stopping | JobState::Stopped => "Stopping…".to_owned(),
         JobState::Done { left_out: 0, .. } if leaving => format!("Sent you {}", job.title),
         JobState::Done { left_out: 0, .. } => match job.errand {
-            Some(crate::hub::Errand::Pair) => "Paired".to_owned(),
+            Some(Errand::Pair) => "Paired".to_owned(),
             _ => "Sent".to_owned(),
         },
-        JobState::Done { left_out, .. } => format!("Sent, without {left_out} link(s)"),
-        JobState::Failed(why) => why.clone(),
+        JobState::Done { left_out, .. } => format!("Sent, except {left_out} that can't be"),
+        // Why is under the devices, where there is room for it.
+        JobState::Failed(_) => match job.errand {
+            None => "Didn't arrive".to_owned(),
+            Some(Errand::Pair) => "Not paired".to_owned(),
+            Some(_) => "Not sent".to_owned(),
+        },
     }
 }
 

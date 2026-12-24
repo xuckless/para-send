@@ -4,6 +4,8 @@
 
 mod device;
 mod devices;
+#[cfg(test)]
+mod flows;
 mod history;
 mod hub;
 mod popover;

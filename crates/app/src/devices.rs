@@ -3,7 +3,7 @@
 
 use para_send_core::{Found, bytes};
 use parallax::{
-    gpui::{ClipboardEntry, ExternalPaths, PathPromptOptions, Role, ScrollHandle},
+    gpui::{ClipboardEntry, ExternalPaths, PathPromptOptions, Role, ScrollHandle, relative},
     icons::icon,
     prelude::*,
     widgets::{Space, Text},
@@ -104,7 +104,7 @@ impl Devices {
     }
 
     fn take_up(&mut self, offer: Offer, device: Found, cx: &mut Context<Self>) {
-        let job = self.hub.read(cx).jobs.iter().rfind(|job| job.device.id == device.id);
+        let job = self.hub.read(cx).job_of(&device.id);
         match (offer, job) {
             (Offer::Pair, _) => self.run(Errand::Pair, device, cx),
             (Offer::Stop, Some(job)) => {
@@ -124,7 +124,7 @@ impl Devices {
 
     fn device(&self, device: Found, there: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let hub = self.hub.read(cx);
-        let job = hub.jobs.iter().rfind(|job| job.device.id == device.id);
+        let job = hub.job_of(&device.id);
         let paired = hub.paired.contains_key(&device.id);
         let offer = Offer::for_device(there, paired, job);
         let status = match job {
@@ -172,6 +172,7 @@ impl Devices {
             });
         let group = SharedString::from(format!("{id}-card"));
         div()
+            .debug_selector(|| format!("device {name}"))
             .id(group)
             .w(px(DEVICE.0))
             .h(px(DEVICE.1))
@@ -194,6 +195,7 @@ impl Devices {
             .child(target)
             .children(offer.map(|(offer, label)| {
                 div()
+                    .debug_selector(|| format!("offer {name}"))
                     .id(SharedString::from(format!("{id}-offer")))
                     .mt(Space::Inline.px(window, cx))
                     .px(Space::Tight.px(window, cx))
@@ -250,6 +252,15 @@ impl Devices {
         match (self.hub.read(cx).asks.front(), &self.in_hand) {
             (Some(ask), _) => self.question(desk, ask, window, cx),
             (None, Some(errand)) => self.holding(desk, errand, window, cx),
+            (None, None) if let Some((device, why)) = self.failure(cx) => {
+                desk.gap(Space::Tight.px(window, cx)).child(quiet(device, cx)).child(
+                    div()
+                        .text_size(theme.text.body.size)
+                        .line_height(relative(1.3))
+                        .line_clamp(4)
+                        .child(sentence(&why)),
+                )
+            }
             (None, None) => {
                 let paste = if cfg!(target_os = "macos") { "⌘V" } else { "Ctrl+V" };
                 desk.items_center()
@@ -259,6 +270,16 @@ impl Devices {
                     .child(quiet(format!("or press {paste} and choose one"), cx))
             }
         }
+    }
+
+    /// What went wrong last, if that is still to be read.
+    fn failure(&self, cx: &App) -> Option<(String, String)> {
+        self.hub.read(cx).jobs.iter().rev().find_map(|job| match &job.state {
+            JobState::Failed(why) => {
+                Some((format!("{}: {}", job.device.name, device::status(job).to_lowercase()), why.clone()))
+            }
+            _ => None,
+        })
     }
 
     fn holding(&self, desk: Stateful<Div>, errand: &Errand, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
@@ -317,10 +338,27 @@ impl Devices {
                 div()
                     .flex()
                     .gap(Space::Tight.px(window, cx))
-                    .child(div().flex_1().child(answer("no", no, false, ButtonVariant::Secondary)))
-                    .child(div().flex_1().child(answer("yes", yes, true, ButtonVariant::Primary))),
+                    .child(div().debug_selector(|| "choice no".to_owned()).flex_1().child(answer(
+                        "no",
+                        no,
+                        false,
+                        ButtonVariant::Secondary,
+                    )))
+                    .child(div().debug_selector(|| "choice yes".to_owned()).flex_1().child(answer(
+                        "yes",
+                        yes,
+                        true,
+                        ButtonVariant::Primary,
+                    ))),
             )
     }
+}
+
+/// The engine's errors are written to follow a colon.
+pub fn sentence(words: &str) -> String {
+    let mut letters = words.chars();
+    let first = letters.next().map(|letter| letter.to_uppercase().to_string()).unwrap_or_default();
+    format!("{first}{}.", letters.as_str())
 }
 
 fn choice(id: &'static str, label: &'static str, variant: ButtonVariant) -> Button {

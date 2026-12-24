@@ -7,13 +7,16 @@ use parallax::{
     gpui::{MouseButton, PathPromptOptions, Role},
     icons::icon,
     prelude::*,
-    widgets::{ControlSize, Space},
+    widgets::{
+        ControlSize, Space,
+        text_field::{TextField, TextFieldEvent},
+    },
 };
 
 use crate::{
-    devices::{Devices, quiet},
+    devices::{Devices, quiet, sentence},
     history::{Record, Way, ago},
-    hub::Hub,
+    hub::{Adding, Hub},
     shell, theme,
 };
 
@@ -40,15 +43,26 @@ pub struct MainWindow {
     hub: Entity<Hub>,
     devices: Entity<Devices>,
     page: Page,
+    address: Entity<TextField>,
     _theme: Option<Subscription>,
     _hub: Subscription,
 }
 
 impl MainWindow {
     pub fn new(hub: Entity<Hub>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let address = cx.new(|cx| {
+            TextField::new("address", cx).label("Address of a computer").placeholder("10.0.0.5 or studio.example")
+        });
+        cx.subscribe_in(&address, window, |this, _, event: &TextFieldEvent, window, cx| {
+            if matches!(event, TextFieldEvent::Submit) {
+                this.add(window, cx);
+            }
+        })
+        .detach();
         Self {
             devices: cx.new(|cx| Devices::new(hub.clone(), window, cx)),
             page: Page::Devices,
+            address,
             _theme: theme::follow(window, cx),
             _hub: cx.observe(&hub, |_, _, cx| cx.notify()),
             hub,
@@ -128,7 +142,11 @@ impl MainWindow {
             };
             let show = items.first().cloned().map(|item| {
                 small(("show", index), "Show")
-                    .on_click(move |_: &ClickEvent, _, cx| cx.reveal_path(&item))
+                    .on_click(move |_: &ClickEvent, _, cx| {
+                        // Moved or deleted since: where it was is the next best thing.
+                        let there = item.ancestors().find(|place| place.exists());
+                        cx.reveal_path(there.unwrap_or(&item));
+                    })
                     .into_any_element()
             });
             row(Some(sign), title.clone(), Some(whom), show, window, cx)
@@ -197,24 +215,58 @@ impl MainWindow {
                 row(None, name.clone(), Some(state.to_owned()), Some(forget.into_any_element()), window, cx)
             })
             .collect();
+        let looking = match &hub.adding {
+            Adding::Idle => None,
+            Adding::Looking => Some("Looking…".to_owned()),
+            Adding::Failed(why) => Some(sentence(why)),
+        };
+        let add = small("add", "Add").on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.add(window, cx)));
+        let field = div()
+            .py(Space::Tight.px(window, cx))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(Space::Tight.px(window, cx))
+                    .child(div().flex_1().child(self.address.clone()))
+                    .child(add),
+            )
+            .children(looking.map(|words| quiet(words, cx).whitespace_normal().pt(Space::Inline.px(window, cx))));
+        let mut elsewhere = vec![field];
+        elsewhere.extend(hub.added().iter().enumerate().map(|(index, added)| {
+            let id = added.id;
+            let remove =
+                small(("remove", index), "Remove").on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.hub.update(cx, |hub, cx| hub.remove(&id, cx));
+                }));
+            row(None, added.name.clone(), Some(added.address.clone()), Some(remove.into_any_element()), window, cx)
+        }));
         div()
             .flex()
             .flex_col()
             .gap(Space::Group.px(window, cx))
             .child(group(general, window, cx))
+            .child(titled(
+                "Elsewhere: computers this network can't show, over a VPN for one",
+                group(elsewhere, window, cx),
+                window,
+                cx,
+            ))
             .when(!paired.is_empty(), |page| {
-                page.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(Space::Tight.px(window, cx))
-                        .child(
-                            quiet("Paired: these can send to you without asking", cx).px(Space::Related.px(window, cx)),
-                        )
-                        .child(group(paired, window, cx)),
-                )
+                page.child(titled(
+                    "Paired: these can send to you without asking",
+                    group(paired, window, cx),
+                    window,
+                    cx,
+                ))
             })
             .into_any_element()
+    }
+
+    fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let address = self.address.read(cx).text().to_owned();
+        self.address.update(cx, |field, cx| field.set_text("", window, cx));
+        self.hub.update(cx, |hub, cx| hub.add(address, cx));
     }
 
     fn forget(&mut self, id: DeviceId, cx: &mut Context<Self>) {
@@ -244,6 +296,11 @@ fn from_home(folder: &Path) -> String {
 
 fn small(id: impl Into<ElementId>, label: &'static str) -> Button {
     Button::new(id).variant(ButtonVariant::Secondary).size(ControlSize::Medium).label(label).accessibility_label(label)
+}
+
+fn titled(title: &'static str, group: Div, window: &Window, cx: &App) -> Div {
+    let (gap, side) = (Space::Tight.px(window, cx), Space::Related.px(window, cx));
+    div().flex().flex_col().gap(gap).child(quiet(title, cx).px(side)).child(group)
 }
 
 /// Rows on one rounded surface, a hairline between them.

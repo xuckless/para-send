@@ -3,8 +3,12 @@
 
 use std::{
     collections::{BTreeMap, VecDeque},
+    net::{IpAddr, SocketAddr},
     path::PathBuf,
-    sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        mpsc::{self, RecvTimeoutError},
+    },
     thread::{self, ThreadId},
     time::{Duration, Instant, SystemTime},
 };
@@ -12,8 +16,9 @@ use std::{
 use futures_channel::mpsc::{UnboundedSender, unbounded};
 use futures_util::StreamExt as _;
 use para_send_core::{
-    ANSWER_WITHIN, Announcement, DeviceId, Error, Event, Form, Found, Identity, PORT, Peer, Question, Receiver, Stop,
-    Target, Trust, Watch, announce, clean, collect, pair, send, send_text, store, this_computer, total_size, watch,
+    ANSWER_WITHIN, Announcement, DeviceId, Error, Event, Form, Found, Identity, Limits, Line, PORT, Peer, Question,
+    Receiver, Stop, Target, Trust, Watch, announce, clean, collect, meet, pair, send, send_text, store, this_computer,
+    total_size, watch,
 };
 use parallax::{gpui::ClipboardItem, prelude::*};
 use serde::{Deserialize, Serialize};
@@ -22,6 +27,8 @@ use crate::history::{KEPT, Record, Way};
 
 const HISTORY: &str = "history.json";
 const SETTINGS: &str = "settings.json";
+/// While a question is on screen, how often to see whether the other side still waits.
+const LINE_CHECKED_EVERY: Duration = Duration::from_secs(1);
 
 /// Something to do with a device.
 #[derive(Clone, Debug, PartialEq)]
@@ -162,15 +169,50 @@ enum Signal {
         text: String,
     },
     Paired,
+    Added(Result<Added, String>),
 }
 
 type Signals = UnboundedSender<Signal>;
 
 /// What the person chose, kept between runs.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 struct Settings {
     /// Where things land. `None` is the system's downloads folder.
     folder: Option<PathBuf>,
+    added: Vec<Added>,
+}
+
+/// A device at an address, for networks that don't carry discovery: a VPN, mostly.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Added {
+    pub id: DeviceId,
+    pub name: String,
+    os: String,
+    form: Form,
+    pub address: String,
+}
+
+/// How adding the last address went.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Adding {
+    #[default]
+    Idle,
+    Looking,
+    Failed(String),
+}
+
+/// Where a hub keeps its things and who it is. The app has one; tests make their own.
+pub struct Place {
+    pub home: PathBuf,
+    pub downloads: PathBuf,
+    pub name: String,
+}
+
+impl Place {
+    pub fn of_this_computer() -> Result<Self, Error> {
+        Ok(Self { home: this_computer::home()?, downloads: this_computer::downloads()?, name: this_computer::name() })
+    }
 }
 
 struct Engine {
@@ -179,14 +221,21 @@ struct Engine {
     folder: Arc<Mutex<PathBuf>>,
     me: Arc<Identity>,
     trust: Trust,
-    /// Visible to others, and seeing them, for as long as these live.
-    _visible: Announcement,
-    _watch: Watch,
+    port: u16,
 }
 
 pub struct Hub {
     engine: Result<Engine, String>,
     signals: Signals,
+    /// Visible to others, and seeing them, for as long as this lives.
+    visible: Option<(Announcement, Watch)>,
+    settings: Settings,
+    /// Never started before on this computer.
+    pub is_new: bool,
+    pub adding: Adding,
+    /// Heard on this network.
+    heard: Vec<Found>,
+    /// Everyone there is to send to: heard, and added by address.
     pub near: Vec<Found>,
     pub paired: BTreeMap<DeviceId, String>,
     pub jobs: Vec<Job>,
@@ -197,7 +246,7 @@ pub struct Hub {
 impl EventEmitter<News> for Hub {}
 
 impl Hub {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(place: Result<Place, Error>, cx: &mut Context<Self>) -> Self {
         let (signals, mut heard) = unbounded();
         cx.spawn(async move |this, cx| {
             while let Some(signal) = heard.next().await {
@@ -207,10 +256,26 @@ impl Hub {
             }
         })
         .detach();
-        let engine = start(&signals).map_err(|error| error.to_string());
+        let is_new = place.as_ref().is_ok_and(|place| !place.home.join(SETTINGS).exists());
+        let started = place.and_then(|place| start(place, &signals));
+        let (engine, settings) = match started {
+            Ok((engine, settings)) => (Ok(engine), settings),
+            Err(error) => (Err(error.to_string()), Settings::default()),
+        };
+        // Says goodbye to the others at once, instead of standing there until they give up on it.
+        cx.on_app_quit(|hub, _| {
+            hub.visible = None;
+            async {}
+        })
+        .detach();
         let mut hub = Self {
             engine,
             signals,
+            visible: None,
+            settings,
+            is_new,
+            adding: Adding::Idle,
+            heard: Vec::new(),
             near: Vec::new(),
             paired: BTreeMap::new(),
             jobs: Vec::new(),
@@ -218,6 +283,10 @@ impl Hub {
             history: Vec::new(),
         };
         hub.reread_paired();
+        hub.reckon_near();
+        if hub.is_new {
+            hub.keep_settings();
+        }
         if let Ok(engine) = &hub.engine {
             hub.history = store::read(&engine.home.join(HISTORY)).unwrap_or_else(|error| {
                 log::error!("{error}");
@@ -225,6 +294,35 @@ impl Hub {
             });
         }
         hub
+    }
+
+    /// Lets others see this computer, and looks for them.
+    pub fn appear(&mut self) {
+        let Ok(engine) = &self.engine else { return };
+        let near = self.signals.clone();
+        let visible = announce(&engine.me, engine.port)
+            .and_then(|announced| Ok((announced, watch(move |found| tell(&near, Signal::Near(found)))?)));
+        match visible {
+            Ok(visible) => self.visible = Some(visible),
+            Err(error) => self.engine = Err(error.to_string()),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn my_id(&self) -> Option<DeviceId> {
+        self.engine.as_ref().ok().map(|engine| engine.me.id)
+    }
+
+    #[cfg(test)]
+    pub fn port(&self) -> u16 {
+        self.engine.as_ref().map(|engine| engine.port).unwrap_or_default()
+    }
+
+    /// The job to show for a device: the one under way, or else the last.
+    pub fn job_of(&self, device: &DeviceId) -> Option<&Job> {
+        let mut jobs = self.jobs.iter().rev().filter(|job| job.device.id == *device);
+        let last = jobs.clone().next();
+        jobs.find(|job| !job.state.is_over()).or(last)
     }
 
     /// Why nothing works, if nothing does.
@@ -244,8 +342,62 @@ impl Hub {
     pub fn set_folder(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
         let Ok(engine) = &self.engine else { return };
         engine.folder().clone_from(&folder);
-        engine.keep(SETTINGS, &Settings { folder: Some(folder) });
+        self.settings.folder = Some(folder);
+        self.keep_settings();
         cx.notify();
+    }
+
+    fn keep_settings(&self) {
+        if let Ok(engine) = &self.engine {
+            engine.keep(SETTINGS, &self.settings);
+        }
+    }
+
+    pub fn added(&self) -> &[Added] {
+        &self.settings.added
+    }
+
+    /// Looks who is at `address`, and keeps them.
+    pub fn add(&mut self, address: String, cx: &mut Context<Self>) {
+        let Ok(engine) = &self.engine else { return };
+        if self.adding == Adding::Looking || address.trim().is_empty() {
+            return;
+        }
+        let (me, signals) = (engine.me.clone(), self.signals.clone());
+        let looking = thread::Builder::new().spawn(move || {
+            let found = Target::at(&address).ok_or(Error::NotFound(address.clone())).and_then(|at| meet(&me, &at));
+            let found = found.map_err(|error| error.to_string());
+            let added = found.map(|Peer { id, name, os, form }| Added { id, name, os, form, address });
+            tell(&signals, Signal::Added(added));
+        });
+        self.adding = match looking {
+            Ok(_) => Adding::Looking,
+            Err(error) => Adding::Failed(error.to_string()),
+        };
+        cx.notify();
+    }
+
+    pub fn remove(&mut self, device: &DeviceId, cx: &mut Context<Self>) {
+        self.settings.added.retain(|added| added.id != *device);
+        self.keep_settings();
+        self.reckon_near();
+        cx.notify();
+    }
+
+    /// Someone heard here and also added is one device, with both ways to reach it.
+    fn reckon_near(&mut self) {
+        self.near.clone_from(&self.heard);
+        for Added { id, name, os, form, address } in &self.settings.added {
+            // An address by name is looked up again for every errand, as it may move.
+            let addresses: Vec<_> = address.parse().map(|ip: IpAddr| SocketAddr::new(ip, PORT)).into_iter().collect();
+            match self.near.iter_mut().find(|device| device.id == *id) {
+                Some(device) => device.addresses.extend(addresses),
+                None => {
+                    let (id, name, os, form) = (*id, name.clone(), os.clone(), *form);
+                    self.near.push(Found { id, name, os, form, addresses });
+                }
+            }
+        }
     }
 
     pub fn forget(&mut self, device: &DeviceId, cx: &mut Context<Self>) {
@@ -278,10 +430,14 @@ impl Hub {
     pub fn run(&mut self, errand: Errand, device: Found, cx: &mut Context<Self>) {
         let Ok(engine) = &self.engine else { return };
         let (me, trust, signals) = (engine.me.clone(), engine.trust.clone(), self.signals.clone());
-        let target = Target { addresses: device.addresses.clone(), expected: Some(device.id) };
+        let known = self.settings.added.iter().find(|added| added.id == device.id).map(|added| added.address.clone());
+        let mut target = Target { addresses: device.addresses.clone(), expected: Some(device.id) };
         let (doing, stop) = (errand.clone(), Stop::default());
         let stopper = stop.clone();
         let thread = thread::Builder::new().spawn(move || {
+            target
+                .addresses
+                .extend(known.and_then(|address| Target::at(&address)).into_iter().flat_map(|at| at.addresses));
             let step = match carry(&doing, &me, &trust, &target, &stopper, &signals) {
                 Ok(left_out) => Step::Finished { items: Vec::new(), left_out },
                 Err(Error::Stopped) => Step::Stopped,
@@ -315,6 +471,11 @@ impl Hub {
         {
             // The thread may have stopped waiting, which is a no already.
             let _ = ask.reply.send(yes);
+            if let (true, About::Files { title, .. }) = (yes, ask.about) {
+                // So that a yes is seen at once, and so is anything that goes wrong after it.
+                let (device, state, stop) = (self.device_of(ask.peer), JobState::Waiting, Stop::default());
+                self.begin(Job { id, device, title, state, stop, errand: None });
+            }
             cx.notify();
         }
     }
@@ -329,7 +490,8 @@ impl Hub {
         match signal {
             Signal::Near(near) => {
                 let me = self.engine.as_ref().ok().map(|engine| engine.me.id);
-                self.near = near.into_iter().filter(|device| Some(device.id) != me).collect();
+                self.heard = near.into_iter().filter(|device| Some(device.id) != me).collect();
+                self.reckon_near();
             }
             Signal::Asked(ask) => {
                 cx.emit(News::Asked(ask.peer.name.clone()));
@@ -346,14 +508,25 @@ impl Hub {
             }
             Signal::Step(id, step) => self.step(id, step, cx),
             Signal::ArrivalFailed { id, peer, why } => {
-                cx.emit(News::Failed { from: peer.name.clone(), why: why.clone() });
                 if !self.jobs.iter().any(|job| job.id == id) {
-                    let (device, title) = (self.device_of(peer), String::new());
-                    let state = JobState::Waiting;
+                    if !self.paired.contains_key(&peer.id) {
+                        // A stranger nobody said yes to. Nothing was lost that anyone here wanted.
+                        return log::debug!("something from {} failed: {why}", peer.name);
+                    }
+                    let (device, title, state) = (self.device_of(peer.clone()), String::new(), JobState::Waiting);
                     self.begin(Job { id, device, title, state, stop: Stop::default(), errand: None });
                 }
+                cx.emit(News::Failed { from: peer.name, why: why.clone() });
                 self.step(id, Step::Failed(why), cx);
             }
+            Signal::Added(Ok(added)) => {
+                self.adding = Adding::Idle;
+                self.settings.added.retain(|old| old.id != added.id);
+                self.settings.added.push(added);
+                self.keep_settings();
+                self.reckon_near();
+            }
+            Signal::Added(Err(why)) => self.adding = Adding::Failed(why),
             Signal::Copied { peer, text } => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                 cx.emit(News::Copied { from: peer.name });
@@ -391,15 +564,15 @@ impl Hub {
 
     /// A device shows one thing at a time: what begins takes the place of what is over.
     fn begin(&mut self, job: Job) {
-        self.jobs.retain(|old| old.device.id != job.device.id || !old.state.is_over());
+        self.jobs.retain(|old| old.id != job.id && (old.device.id != job.device.id || !old.state.is_over()));
         self.jobs.push(job);
     }
 
     /// A device can send without having been seen: added by address, or not announced yet.
     fn device_of(&self, peer: Peer) -> Found {
-        let Peer { id, name, os } = peer;
+        let Peer { id, name, os, form } = peer;
         let seen = self.near.iter().find(|device| device.id == id).cloned();
-        seen.unwrap_or(Found { id, name, os, form: Form::Desktop, addresses: Vec::new() })
+        seen.unwrap_or(Found { id, name, os, form, addresses: Vec::new() })
     }
 
     fn reread_paired(&mut self) {
@@ -423,21 +596,26 @@ impl Engine {
     }
 }
 
-fn start(signals: &Signals) -> Result<Engine, Error> {
-    let home = this_computer::home()?;
-    let me = Arc::new(Identity::load(&home, this_computer::name())?);
+fn start(place: Place, signals: &Signals) -> Result<(Engine, Settings), Error> {
+    let Place { home, downloads, name } = place;
+    let me = Arc::new(Identity::load(&home, name)?);
     let trust = Trust::new(&home);
     let listener = this_computer::listen(PORT)?;
     let port = listener.local_addr()?.port();
-    let (asking, telling, near) = (signals.clone(), signals.clone(), signals.clone());
-    let settings: Settings = store::read(&home.join(SETTINGS))?;
-    let folder = Arc::new(Mutex::new(settings.folder.map_or_else(this_computer::downloads, Ok)?));
+    let (asking, telling) = (signals.clone(), signals.clone());
+    let settings: Settings = store::read(&home.join(SETTINGS)).unwrap_or_else(|error| {
+        // Not worth refusing to run for.
+        log::error!("{error}");
+        Settings::default()
+    });
+    let folder = Arc::new(Mutex::new(settings.folder.clone().unwrap_or(downloads)));
     let landing = folder.clone();
     let receiver = Arc::new(Receiver {
         me: me.clone(),
         trust: trust.clone(),
         destination: Box::new(move || landing.lock().unwrap_or_else(PoisonError::into_inner).clone()),
-        ask: Box::new(move |question| {
+        limits: Limits::default(),
+        ask: Box::new(move |question, line| {
             let (peer, about) = match question {
                 Question::SameCode { peer, code } => (peer, About::SameCode(code.to_owned())),
                 Question::AcceptText { peer, text } => (peer, About::Text(clean(text.trim()))),
@@ -445,14 +623,12 @@ fn start(signals: &Signals) -> Result<Engine, Error> {
                     (peer, About::Files { title: titled(top_names(entries)), size })
                 }
             };
-            ask(&asking, peer, about)
+            ask(&asking, peer, about, line)
         }),
         tell: Box::new(move |event| relay(&telling, event)),
     });
     thread::Builder::new().spawn(move || receiver.serve(&listener))?;
-    let _visible = announce(&me, port)?;
-    let _watch = watch(move |found| tell(&near, Signal::Near(found)))?;
-    Ok(Engine { home, folder, me, trust, _visible, _watch })
+    Ok((Engine { home, folder, me, trust, port }, settings))
 }
 
 fn top_names(entries: &[para_send_core::Entry]) -> impl Iterator<Item = String> {
@@ -509,21 +685,28 @@ fn carry(
         }
         Errand::Text(text) => send_text(me, target, text, stop).map(|()| 0),
         Errand::Pair => {
-            let same = |peer: &Peer, code: &str| ask(signals, peer, About::SameCode(code.to_owned()));
+            let same =
+                |peer: &Peer, code: &str, line: &Line| ask(signals, peer, About::SameCode(code.to_owned()), line);
             pair(me, trust, target, stop, same)?.map(|_| 0).ok_or(Error::Declined)
         }
     }
 }
 
-/// Asks the person, and waits. No answer is a no.
-fn ask(signals: &Signals, peer: &Peer, about: About) -> bool {
+/// Asks the person, and waits for as long as the other side does. No answer is a no.
+fn ask(signals: &Signals, peer: &Peer, about: About, line: &Line) -> bool {
     let (reply, answer) = mpsc::channel();
     let id = thread::current().id();
     tell(signals, Signal::Asked(Ask { id, peer: peer.clone(), about, reply }));
-    answer.recv_timeout(ANSWER_WITHIN).unwrap_or_else(|_| {
-        tell(signals, Signal::Unanswered(id));
-        false
-    })
+    let asked = Instant::now();
+    while asked.elapsed() < ANSWER_WITHIN && line.is_open() {
+        match answer.recv_timeout(LINE_CHECKED_EVERY) {
+            Ok(yes) => return yes,
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return false,
+        }
+    }
+    tell(signals, Signal::Unanswered(id));
+    false
 }
 
 fn tell(signals: &Signals, signal: Signal) {
