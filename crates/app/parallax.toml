@@ -1,0 +1,4 @@
+[app]
+name = "Para Send"
+id = "io.github.xuckless.parasend"
+icon = "assets/icon.svg"

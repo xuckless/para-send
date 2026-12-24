@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/cli"]
+members = ["crates/core", "crates/cli", "crates/app"]
 
 [workspace.package]
 version = "0.1.0"
@@ -18,3 +18,7 @@ dbg_macro = "deny"
 lto = "fat"
 codegen-units = 1
 strip = "symbols"
+
+# rav1d (GPUI's AVIF decoder) is very slow unoptimised: debug builds optimise it alone.
+[profile.dev.package.sqzer-rav1d]
+opt-level = 3

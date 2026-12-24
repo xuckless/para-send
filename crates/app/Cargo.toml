@@ -1,0 +1,25 @@
+[package]
+name = "para-send-app"
+description = "Para Send's desktop app."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+env_logger = "0.11"
+futures-channel = "0.3"
+futures-util = "0.3"
+log = "0.4"
+para-send-core = { path = "../core" }
+parallax = "0.10"
+parallax-desktop-app-lifecycle = "0.10"
+parallax-global-keyboard-shortcuts = "0.10"
+parallax-looks = "0.10"
+parallax-notifications = "0.10"
+parallax-style = "0.10"
+parallax-tray-icon = "0.10"
+serde = { version = "1", features = ["derive"] }
