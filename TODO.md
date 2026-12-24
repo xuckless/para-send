@@ -26,43 +26,49 @@ Engine, only what the popover needs:
 The app:
 
 - [x] App shell: tray, one instance, no Dock icon, engine events in, no window needed
-- [ ] The device object. Seen: idle, waiting, filling, done. Not yet looked at: hovered, dragged over, failed, gone
-- [ ] Drop on a device; paste, then pick a device: written, never yet tried by hand
+- [x] The device object: idle, waiting, filling, done, failed
+- [ ] Look at it hovered, dragged over and gone
+- [x] Drop on a device; paste, then pick a device; pick files. Tested through the real view and engine (`flows.rs`)
+- [ ] The same by hand, dragging from Finder
 - [x] Answer requests and pairing codes in the popover, which never changes size
 - [ ] A system notification when it is closed: written; macOS refused it to the ad hoc signed test build
 - [x] Global shortcut opens the popover
 - [ ] Start at login: written, not tried
 - [ ] The popover stays open while you go and fetch files
-- [ ] Measure every budget in AGENTS.md on macOS. Left: frames drawn at rest, CPU while a transfer animates, 100 transfers
+- [x] Measure every budget in AGENTS.md on macOS
 - [ ] Parallax: `Tray` says where its icon is without a click (its repo). Until then the shortcut opens the popover in the
       corner of the screen, unless the icon has been clicked before
+- [ ] When `parallax-animated-svg` is released (in Parallax main only, 2026-12-23): the check draws itself as something
+      lands, the warning as it fails. Once, never looping; not for the fill, which shows real bytes
 - [ ] Parallax: files dragged over the macOS tray icon as a `TrayEvent` (its repo, its rules)
 - [ ] Windows and Linux: run it there; does the shortcut open the popover in the middle of a drag?
 
 ## M3: the rest of the engine
 
-- [ ] Limit simultaneous connections, and how often a stranger may ask
-- [ ] Keep the executable bit; allow names Windows refuses by renaming them, and say so
-- [ ] Unicode: names that differ only in normalisation on macOS
-- [ ] Clear out abandoned partial transfers after a week
+- [x] Limit simultaneous connections, and how often a stranger may ask
+- [x] Keep the executable bit; allow names Windows refuses by renaming them
+- [x] Unicode: names that differ only in normalisation on macOS
+- [x] Clear out abandoned partial transfers after a week
 - [x] Unpair
-- [ ] Add a device by address and remember it (VPN)
-- [ ] CI on macOS, Windows and Linux (the Windows name rules in `entries.rs` have never been compiled there)
-- [ ] IPv6, and trying a device's addresses together instead of one after another
+- [x] Add a device by address and remember it (VPN)
+- [ ] CI on macOS, Windows and Linux: written, runs once pushed (the Windows name rules in `entries.rs` have never been compiled there)
+- [x] Try a device's addresses together instead of one after another
+- [ ] IPv6
 
 ## M4: the window
 
 - [x] Devices, history (show in folder), paired devices, settings
 - [ ] History: open, send again
-- [ ] Something to see the first time it is started
-- [ ] Light, keyboard only, VoiceOver, reduced motion (dark and the accessibility tree have been looked at)
+- [x] The first start opens the window
+- [x] Light and dark; keyboard only
+- [ ] VoiceOver by ear
 - [ ] Icon and brand
 
 ## M5: everyone else
 
 - [ ] `crates/localsend`: discovery, send and receive with LocalSend v2 devices, always asking
 - [ ] Browser link and QR code for people without the app; marked as unencrypted
-- [ ] First release: installers, signing, updater, README
+- [ ] First release: installers, signing, updater
 
 ## Later
 

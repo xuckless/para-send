@@ -47,8 +47,13 @@ release build. The owner has seen 40 to 50 MB for a Parallax app on this Mac, wh
 Engine, measured 2026-12-23 on the owner's Mac, two processes over loopback: the receiver took 1.9 MB when idle, 2.7 MB
 at most during a 2 GB file at 753 MB/s, 3.4 MB after 110 transfers, and 0.01 s of CPU in 15 s idle.
 
-App, measured 2026-12-23 on the same Mac, release build: 15 MB before the popover is first opened, 31 MB with it open,
-26 MB and 0.07 % CPU with it closed again, 42 MB with the window open, 58 MB after receiving 629 MB with it open.
+App, measured 2026-12-23 on the same Mac, release build: 15 MB before the popover is first opened, 28 to 37 MB with it
+open, 27 to 29 MB with it closed again, 42 MB with the window open. 45 transfers with the popover closed (1.5 GB, 4,500
+small files) leave it at the 15 MB it started with; 90 in all, half with it open, at 27 to 29. Receiving 8 files of
+629 MB costs the UI thread 1.9 % of a core, and at rest it does nothing at all, open or closed. `leaks` finds one array
+of 272 bytes.
+
+One buffer serves a whole transfer. One for each file left 8 MB of holes behind in the allocator.
 
 ## Layout
 
@@ -56,7 +61,7 @@ App, measured 2026-12-23 on the same Mac, release build: 15 MB before the popove
 |---|---|---|
 | `crates/core` (`para-send-core`) | identity, discovery, pairing, trust, transfers | here |
 | `crates/cli` (`para-send`) | the command line | here |
-| `crates/app` | the Parallax app: tray, popover, window | built on macOS, unfinished (M2, M4) |
+| `crates/app` | the Parallax app: tray, popover, window | here; run on macOS only |
 | `crates/localsend` | talking to LocalSend devices | M5 |
 
 Dependencies point one way: `cli`, `app` and `localsend` depend on `core`; `core` depends on none of them and knows no UI.
@@ -95,7 +100,11 @@ Everything lands in `<destination>/.para-send/<transfer key>/` and moves out onl
 The key is the sender's id and the exact file list, so sending the same thing again resumes it. An existing name gets
 ` (2)`; nothing is replaced.
 
-Paths from the network are hostile: `entries.rs` is the only place that turns them into paths, and it checks them first.
+The destination itself is never made anew, as it may be on a drive that isn't plugged in. A transfer nobody came back to
+for a week is cleared out. A question is taken down when the other side stops waiting.
+
+Paths from the network are hostile: `entries.rs` is the only place that turns them into paths, and it checks them first. A name that would lead
+out of its folder is refused; one this OS can't write is changed (`Rules`, one row per OS, all tested everywhere).
 
 ### Who may do what
 
@@ -103,6 +112,9 @@ Paths from the network are hostile: `entries.rs` is the only place that turns th
 |---|---|---|
 | Paired | ask | accept |
 | Stranger | ask | ask |
+
+A stranger can ask one question at a time, and after two times "no" has to be quiet for a minute (`limits.rs`, by
+address, as anyone can make a new device id for every try). That also bounds the connections one address may hold.
 
 Pairing always asks both people. Sending is decided in `Receiver::receive`.
 
