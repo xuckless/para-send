@@ -13,36 +13,49 @@ Milestones in order. Decisions live in [AGENTS.md](AGENTS.md). Tick a box only w
 - [x] Measured: receiver memory and speed on a large file
 - [ ] Two real computers, not two processes on one
 
+## M2: the app, tray popover first · IN PROGRESS (owner, 2026-12-23: the app before the rest of the engine)
 
-## M2: the engine a UI can stand on
+Engine, only what the popover needs:
 
-- [ ] Transfer state as one enum with a transition table: waiting, sending, cancelling, done, failed
-- [ ] Cancel from either side, and stop listening cleanly
-- [ ] The receiver tells the sender why it failed (disk full, name not allowed) instead of hanging up
-- [ ] Check free space before accepting
+- [x] Cancel from either side
+- [x] The sender hears why it was refused: no space, a name not allowed here
+- [x] Check free space before accepting
+- [x] Text and links: sent on request, put on the clipboard when accepted (or paired)
+- [x] Watch devices come and go, instead of looking for two seconds
+
+The app:
+
+- [x] App shell: tray, one instance, no Dock icon, engine events in, no window needed
+- [ ] The device object. Seen: idle, waiting, filling, done. Not yet looked at: hovered, dragged over, failed, gone
+- [ ] Drop on a device; paste, then pick a device: written, never yet tried by hand
+- [x] Answer requests and pairing codes in the popover, which never changes size
+- [ ] A system notification when it is closed: written; macOS refused it to the ad hoc signed test build
+- [x] Global shortcut opens the popover
+- [ ] Start at login: written, not tried
+- [ ] The popover stays open while you go and fetch files
+- [ ] Measure every budget in AGENTS.md on macOS. Left: frames drawn at rest, CPU while a transfer animates, 100 transfers
+- [ ] Parallax: `Tray` says where its icon is without a click (its repo). Until then the shortcut opens the popover in the
+      corner of the screen, unless the icon has been clicked before
+- [ ] Parallax: files dragged over the macOS tray icon as a `TrayEvent` (its repo, its rules)
+- [ ] Windows and Linux: run it there; does the shortcut open the popover in the middle of a drag?
+
+## M3: the rest of the engine
+
 - [ ] Limit simultaneous connections, and how often a stranger may ask
-- [ ] Text, links and images: sent on request, put on the clipboard only when the receiver says so (or is paired)
 - [ ] Keep the executable bit; allow names Windows refuses by renaming them, and say so
 - [ ] Unicode: names that differ only in normalisation on macOS
 - [ ] Clear out abandoned partial transfers after a week
-- [ ] Unpair; add a device by address and remember it (VPN)
+- [x] Unpair
+- [ ] Add a device by address and remember it (VPN)
 - [ ] CI on macOS, Windows and Linux (the Windows name rules in `entries.rs` have never been compiled there)
 - [ ] IPv6, and trying a device's addresses together instead of one after another
 
-## M3: the tray popover
-
-- [ ] Parallax: files dragged over the macOS tray icon as a `TrayEvent` (its repo, its rules)
-- [ ] Spike on real Windows and Linux: does the global shortcut open the popover in the middle of a drag?
-- [ ] App shell: tray, one instance, start at login, engine events in, no window needed
-- [ ] Design the device object first, with every state: idle, hovered, asking, filling, done, failed, gone
-- [ ] Drop on a device; paste, then pick a device
-- [ ] Answer requests and pairing codes in the popover; a system notification when it is closed
-- [ ] Measure every budget in AGENTS.md, on each OS
-
 ## M4: the window
 
-- [ ] Devices, history (open, show in folder, send again), paired devices, settings
-- [ ] Light and dark, keyboard, screen reader, reduced motion
+- [x] Devices, history (show in folder), paired devices, settings
+- [ ] History: open, send again
+- [ ] Something to see the first time it is started
+- [ ] Light, keyboard only, VoiceOver, reduced motion (dark and the accessibility tree have been looked at)
 - [ ] Icon and brand
 
 ## M5: everyone else

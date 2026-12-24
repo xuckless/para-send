@@ -47,13 +47,16 @@ release build. The owner has seen 40 to 50 MB for a Parallax app on this Mac, wh
 Engine, measured 2026-12-23 on the owner's Mac, two processes over loopback: the receiver took 1.9 MB when idle, 2.7 MB
 at most during a 2 GB file at 753 MB/s, 3.4 MB after 110 transfers, and 0.01 s of CPU in 15 s idle.
 
+App, measured 2026-12-23 on the same Mac, release build: 15 MB before the popover is first opened, 31 MB with it open,
+26 MB and 0.07 % CPU with it closed again, 42 MB with the window open, 58 MB after receiving 629 MB with it open.
+
 ## Layout
 
 | Crate | Owns | Status |
 |---|---|---|
 | `crates/core` (`para-send-core`) | identity, discovery, pairing, trust, transfers | here |
 | `crates/cli` (`para-send`) | the command line | here |
-| `crates/app` | the Parallax app: tray, popover, window | M3 |
+| `crates/app` | the Parallax app: tray, popover, window | built on macOS, unfinished (M2, M4) |
 | `crates/localsend` | talking to LocalSend devices | M5 |
 
 Dependencies point one way: `cli`, `app` and `localsend` depend on `core`; `core` depends on none of them and knows no UI.
@@ -79,8 +82,8 @@ One connection carries one request, over mutual TLS with ALPN `parasend/1`. The 
 multiplexing. Control messages are a 4-byte big-endian length and JSON; file contents are raw.
 
 1. Both send `Hello` (name, OS).
-2. The caller sends `Pair` or `Send` (the list of folders and files).
-3. **Send:** the receiver answers `Declined`, or `Accepted` with how much of each file it already has. The caller streams
+2. The caller sends `Pair`, `Text`, or `Send` (the list of folders and files).
+3. **Send:** the receiver answers `Declined`, `Refused` with why (no space, a name not allowed there), or `Accepted` with how much of each file it already has. The caller streams
    the rest of each file followed by the BLAKE3 hash of the *whole* file. The receiver answers `Finished` with the files
    that did not match, if any.
 4. **Pair:** a commitment, then two nonces, then both people compare a six-digit code. The commitment is what stops
@@ -113,7 +116,12 @@ are one object. No radar, no floating bubbles, no list of rows with a progress b
   redrawn when it changes visibly, at most 30 times a second.
 - **Popover:** opens at the tray icon, already focused, showing the devices and nothing else you have to get past. Drop
   files on a device, or paste and pick a device. Arriving requests are answered here too. Escape closes it.
-- **The window** is for history, paired devices and settings.
+- **Nothing moves when you press something.** The popover has one size. Under the devices is one place, the desk, and
+  only what is in it changes: how to begin, what is in hand, a question.
+- **The window** is for history, paired devices and settings. It shows the same devices view. The app is in the Dock only
+  while it is open. Starting the app again opens it.
+- **It looks like the OS it is on:** `theme.rs` picks a look for each, with the person's accent colour, and `skin` cuts
+  the widgets to ours. Restyle a widget there, never where it is used. The accent is for the one thing to press.
 - **Everything works by keyboard and screen reader,** and with reduced motion.
 - Use Parallax by its skill (`https://parallaxrs.dev/skill.md`): depend on `parallax` 0.10 and its plugins only, build
   with `cargo parallax`, take every colour and size from the theme.
