@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Para Send
+Comment=Send files, text and links between your computers
+Exec=para-send-app
+Icon=io.github.xuckless.parasend
+Terminal=false
+Categories=Network;FileTransfer;
+Keywords=share;transfer;airdrop;clipboard;
+StartupWMClass=io.github.xuckless.parasend
