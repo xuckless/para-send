@@ -46,7 +46,7 @@ pub struct Peer {
 }
 
 /// The connection to a device whose question a person is thinking about.
-pub struct Line<'a>(pub(crate) &'a TcpStream);
+pub struct Line<'a>(pub &'a TcpStream);
 
 impl Line<'_> {
     /// Whether it still waits for the answer.
@@ -141,6 +141,10 @@ impl Stop {
         }
     }
 
+    pub fn is_stopped(&self) -> bool {
+        matches!(*self.state(), Stopping::Stopped)
+    }
+
     fn watch(&self, tcp: &Wire) -> Result<(), Error> {
         let mut state = self.state();
         if matches!(*state, Stopping::Stopped) {
@@ -151,7 +155,7 @@ impl Stop {
     }
 
     /// Runs a request, then lets go of its connection, and says who ended it when it ended early.
-    pub(crate) fn explain<T>(&self, request: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+    pub fn explain<T>(&self, request: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
         use io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, NotConnected, UnexpectedEof};
         let done = request();
         let mut state = self.state();
@@ -177,7 +181,7 @@ impl Stop {
     }
 }
 
-pub(crate) trait Stream: Read + Write + Send {}
+pub trait Stream: Read + Write + Send {}
 impl<T: Read + Write + Send> Stream for T {}
 
 pub(crate) struct Link {
@@ -188,78 +192,14 @@ pub(crate) struct Link {
 
 impl Link {
     pub fn connect(me: &Identity, target: &Target, stop: &Stop) -> Result<Self, Error> {
-        // All at once: a computer has addresses that lead nowhere from here, and each would take its time to say so.
-        let (tell, answers) = mpsc::channel();
-        for address in target.addresses.iter().copied().take(MOST_ADDRESSES) {
-            let tell = tell.clone();
-            thread::Builder::new().spawn(move || tell.send(TcpStream::connect_timeout(&address, CONNECTING)))?;
-        }
-        drop(tell);
-        let mut unreachable = io::ErrorKind::AddrNotAvailable.into();
-        let mut refused = None;
-        for answer in answers {
-            let tcp = match answer {
-                Ok(tcp) => Wire(Arc::new(tcp)),
-                Err(error) => {
-                    unreachable = error;
-                    continue;
-                }
-            };
-            stop.watch(&tcp)?;
-            // Someone else may answer at one of its addresses. Nothing has been asked yet, so the next one is safe.
-            match Self::greet_as_caller(me, tcp, target.expected) {
-                Ok(link) => return Ok(link),
-                Err(error) => refused = Some(error),
-            }
-        }
-        Err(refused.unwrap_or(Error::Unreachable(unreachable)))
-    }
-
-    fn greet_as_caller(me: &Identity, mut tcp: Wire, expected: Option<DeviceId>) -> Result<Self, Error> {
-        prepare(&tcp)?;
-        let any = Arc::new(AnyDevice(rustls::crypto::aws_lc_rs::default_provider().into()));
-        let mut config = ClientConfig::builder_with_provider(any.0.clone())
-            .with_protocol_versions(&[&TLS13])?
-            .dangerous()
-            .with_custom_certificate_verifier(any)
-            .with_client_auth_cert(vec![me.certificate.clone()], me.key.clone_key())?;
-        config.alpn_protocols = vec![ALPN.to_vec()];
-        config.enable_sni = false;
-        let name = ServerName::IpAddress(tcp.peer_addr()?.ip().into());
-        let mut tls = ClientConnection::new(config.into(), name)?;
-        while tls.is_handshaking() {
-            tls.complete_io(&mut tcp)?;
-        }
-        let id = proven_id(tls.peer_certificates())?;
-        // Before the first message, so a device in the wrong place learns nothing.
-        if let Some(expected) = expected.filter(|expected| *expected != id) {
-            return Err(Error::WrongDevice { expected, found: id });
-        }
-        let same = tcp.clone();
-        Self::hello(me, Box::new(StreamOwned::new(tls, tcp)), id, same)
+        dial(me, target, stop, Some(ALPN), |proven| Self::hello(me, proven))
     }
 
     pub fn accept(me: &Identity, tcp: TcpStream, stop: &Stop) -> Result<Self, Error> {
-        let mut tcp = Wire(Arc::new(tcp));
-        stop.watch(&tcp)?;
-        prepare(&tcp)?;
-        let any = Arc::new(AnyDevice(rustls::crypto::aws_lc_rs::default_provider().into()));
-        let mut config = ServerConfig::builder_with_provider(any.0.clone())
-            .with_protocol_versions(&[&TLS13])?
-            .with_client_cert_verifier(any)
-            .with_single_cert(vec![me.certificate.clone()], me.key.clone_key())?;
-        config.alpn_protocols = vec![ALPN.to_vec()];
-        config.send_tls13_tickets = 0;
-        let mut tls = ServerConnection::new(config.into())?;
-        while tls.is_handshaking() {
-            tls.complete_io(&mut tcp)?;
-        }
-        let id = proven_id(tls.peer_certificates())?;
-        let same = tcp.clone();
-        Self::hello(me, Box::new(StreamOwned::new(tls, tcp)), id, same)
+        Self::hello(me, admit(me, tcp, stop, Some(ALPN))?)
     }
 
-    fn hello(me: &Identity, mut stream: Box<dyn Stream>, id: DeviceId, tcp: Wire) -> Result<Self, Error> {
+    fn hello(me: &Identity, Proven { mut stream, id, tcp }: Proven) -> Result<Self, Error> {
         let form = Form::of_this_computer().word().to_owned();
         write_message(&mut stream, &Hello { name: me.name(), os: std::env::consts::OS.to_owned(), form })?;
         let hello: Hello = read_message(&mut stream)?;
@@ -267,6 +207,97 @@ impl Link {
         let peer = Peer { id, name: clean(&hello.name), os: clean(&hello.os), form: Form::from_word(&hello.form) };
         Ok(Self { stream, peer, tcp })
     }
+}
+
+/// An encrypted connection to a device that has proven its id, on which nothing has been said yet. It gives up on a
+/// silence of [`GREETING`] until told to wait longer.
+pub struct Proven {
+    pub stream: Box<dyn Stream>,
+    pub id: DeviceId,
+    pub tcp: Wire,
+}
+
+/// Connects to the first of `target`'s addresses where the expected device answers and `begin` goes well.
+pub fn dial<T>(
+    me: &Identity,
+    target: &Target,
+    stop: &Stop,
+    alpn: Option<&[u8]>,
+    begin: impl Fn(Proven) -> Result<T, Error>,
+) -> Result<T, Error> {
+    // All at once: a computer has addresses that lead nowhere from here, and each would take its time to say so.
+    let (tell, answers) = mpsc::channel();
+    for address in target.addresses.iter().copied().take(MOST_ADDRESSES) {
+        let tell = tell.clone();
+        thread::Builder::new().spawn(move || tell.send(TcpStream::connect_timeout(&address, CONNECTING)))?;
+    }
+    drop(tell);
+    let mut unreachable = io::ErrorKind::AddrNotAvailable.into();
+    let mut refused = None;
+    for answer in answers {
+        let tcp = match answer {
+            Ok(tcp) => Wire(Arc::new(tcp)),
+            Err(error) => {
+                unreachable = error;
+                continue;
+            }
+        };
+        stop.watch(&tcp)?;
+        // Someone else may answer at one of its addresses. Nothing has been asked yet, so the next one is safe.
+        match greet(me, tcp, target.expected, alpn).and_then(&begin) {
+            Ok(begun) => return Ok(begun),
+            Err(error) => refused = Some(error),
+        }
+    }
+    Err(refused.unwrap_or(Error::Unreachable(unreachable)))
+}
+
+fn greet(me: &Identity, mut tcp: Wire, expected: Option<DeviceId>, alpn: Option<&[u8]>) -> Result<Proven, Error> {
+    prepare(&tcp)?;
+    let any = Arc::new(AnyDevice(rustls::crypto::aws_lc_rs::default_provider().into()));
+    let mut config = ClientConfig::builder_with_provider(any.0.clone())
+        .with_protocol_versions(&[&TLS13])?
+        .dangerous()
+        .with_custom_certificate_verifier(any)
+        .with_client_auth_cert(vec![me.certificate.clone()], me.key.clone_key())?;
+    config.alpn_protocols = alpn.map(<[u8]>::to_vec).into_iter().collect();
+    config.enable_sni = false;
+    let name = ServerName::IpAddress(tcp.peer_addr()?.ip().into());
+    let mut tls = ClientConnection::new(config.into(), name)?;
+    while tls.is_handshaking() {
+        tls.complete_io(&mut tcp)?;
+    }
+    let id = proven_id(tls.peer_certificates())?;
+    if id == me.id {
+        return Err(Error::Myself);
+    }
+    // Before the first message, so a device in the wrong place learns nothing.
+    if let Some(expected) = expected.filter(|expected| *expected != id) {
+        return Err(Error::WrongDevice { expected, found: id });
+    }
+    let same = tcp.clone();
+    Ok(Proven { stream: Box::new(StreamOwned::new(tls, tcp)), id, tcp: same })
+}
+
+/// The other end of [`dial`].
+pub fn admit(me: &Identity, tcp: TcpStream, stop: &Stop, alpn: Option<&[u8]>) -> Result<Proven, Error> {
+    let mut tcp = Wire(Arc::new(tcp));
+    stop.watch(&tcp)?;
+    prepare(&tcp)?;
+    let any = Arc::new(AnyDevice(rustls::crypto::aws_lc_rs::default_provider().into()));
+    let mut config = ServerConfig::builder_with_provider(any.0.clone())
+        .with_protocol_versions(&[&TLS13])?
+        .with_client_cert_verifier(any)
+        .with_single_cert(vec![me.certificate.clone()], me.key.clone_key())?;
+    config.alpn_protocols = alpn.map(<[u8]>::to_vec).into_iter().collect();
+    config.send_tls13_tickets = 0;
+    let mut tls = ServerConnection::new(config.into())?;
+    while tls.is_handshaking() {
+        tls.complete_io(&mut tcp)?;
+    }
+    let id = proven_id(tls.peer_certificates())?;
+    let same = tcp.clone();
+    Ok(Proven { stream: Box::new(StreamOwned::new(tls, tcp)), id, tcp: same })
 }
 
 /// Who is at `target`. Asks nothing of the person there.

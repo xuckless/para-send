@@ -38,9 +38,13 @@ pub fn send(
 
             let mut file = File::open(&source.from).map_err(|_| Error::Changed(source.from.clone()))?;
             let mut hash = blake3::Hasher::new();
-            let moved = pump(&mut file, &mut io::sink(), have, &mut chunk, &mut hash, |_| {}).and_then(|()| {
-                pump(&mut file, &mut link.stream, size - have, &mut chunk, &mut hash, |moved| {
-                    done += moved;
+            let moved = pump(&mut file, &mut io::sink(), have, &mut chunk, |part| {
+                hash.update(part);
+            })
+            .and_then(|()| {
+                pump(&mut file, &mut link.stream, size - have, &mut chunk, |part| {
+                    hash.update(part);
+                    done += part.len() as u64;
                     progress(done);
                 })
             });

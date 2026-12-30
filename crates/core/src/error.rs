@@ -24,6 +24,8 @@ pub enum Error {
     NoCertificate,
     #[error("expected device {expected}, but {found} answered; not sending")]
     WrongDevice { expected: DeviceId, found: DeviceId },
+    #[error("that is this same computer")]
+    Myself,
     #[error("the pairing code was not made fairly; someone may be in the middle")]
     BrokenCommitment,
     #[error("no device called \"{0}\" was found; is it on this network, with Para Send receiving?")]

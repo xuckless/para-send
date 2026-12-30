@@ -27,13 +27,14 @@ struct Guest {
 }
 
 /// Room for one connection, given back when dropped.
-pub(crate) struct Room<'a> {
+pub struct Room<'a> {
     limits: &'a Limits,
     from: IpAddr,
 }
 
 impl Limits {
-    pub(crate) fn enter(&self, from: IpAddr) -> Option<Room<'_>> {
+    /// `None` when `from`, or everyone together, has as many as there is room for.
+    pub fn enter(&self, from: IpAddr) -> Option<Room<'_>> {
         let mut guests = self.guests();
         guests.retain(|_, guest| guest.connections > 0 || guest.last.elapsed() < QUIET);
         let all: usize = guests.values().map(|guest| guest.connections).sum();

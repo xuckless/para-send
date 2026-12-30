@@ -4,10 +4,10 @@
 use std::os::unix::fs::PermissionsExt as _;
 use std::{
     collections::HashSet,
-    fs::{self, Metadata},
+    fs::{self, File, Metadata},
     io,
     path::{Path, PathBuf},
-    time::UNIX_EPOCH,
+    time::{Duration, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize};
@@ -36,8 +36,26 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// Gives a file that has arrived what else is known about it.
+    pub fn dress(&self, file: &File) -> io::Result<()> {
+        let Self::File { modified, executable, .. } = *self else { return Ok(()) };
+        if let Some(time) = modified.and_then(|ms| UNIX_EPOCH.checked_add(Duration::from_millis(ms))) {
+            file.set_modified(time)?;
+        }
+        #[cfg(unix)]
+        if executable {
+            // For whoever may read it, and nobody else.
+            let mut permissions = file.metadata()?.permissions();
+            permissions.set_mode(permissions.mode() | (permissions.mode() & 0o444) >> 2);
+            file.set_permissions(permissions)?;
+        }
+        #[cfg(not(unix))]
+        let _ = executable;
+        Ok(())
+    }
+
     /// `None` for what can't be sent: links, sockets, devices.
-    pub(crate) fn of(about: &Metadata) -> Option<Self> {
+    pub fn of(about: &Metadata) -> Option<Self> {
         #[cfg(unix)]
         let executable = about.permissions().mode() & 0o111 != 0;
         #[cfg(not(unix))]
@@ -171,13 +189,13 @@ impl Rules {
 
 /// A list that stays inside the folder it is received into, with no two entries in one place.
 #[derive(Debug)]
-pub(crate) struct Checked {
+pub struct Checked {
     /// For each entry, its path as it is written here.
     pub paths: Vec<String>,
     pub size: u64,
 }
 
-pub(crate) fn check(entries: &[Entry]) -> Result<Checked, Error> {
+pub fn check(entries: &[Entry]) -> Result<Checked, Error> {
     check_by(&HERE, entries)
 }
 
@@ -194,18 +212,23 @@ fn check_by(rules: &Rules, entries: &[Entry]) -> Result<Checked, Error> {
     Ok(Checked { paths, size: total_size(entries).ok_or(Error::ImpossibleSize)? })
 }
 
-/// A name nothing in `dir` has: `photo.jpg`, `photo (2).jpg`, `photo (3).jpg`…
-pub(crate) fn free_name(dir: &Path, name: &str) -> io::Result<PathBuf> {
+/// `photo (2).jpg` for `photo.jpg` and 2.
+pub fn numbered(name: &str, number: usize) -> String {
     let (stem, extension) = match name.rfind('.') {
         Some(dot) if dot > 0 => name.split_at(dot),
         _ => (name, ""),
     };
+    format!("{stem} ({number}){extension}")
+}
+
+/// A name nothing in `dir` has: `photo.jpg`, `photo (2).jpg`, `photo (3).jpg`…
+pub(crate) fn free_name(dir: &Path, name: &str) -> io::Result<PathBuf> {
     let mut candidate = dir.join(name);
     let mut number = 2;
     loop {
         // Not `exists`, which calls a broken link free.
         match fs::symlink_metadata(&candidate) {
-            Ok(_) => candidate = dir.join(format!("{stem} ({number}){extension}")),
+            Ok(_) => candidate = dir.join(numbered(name, number)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(candidate),
             Err(error) => return Err(error),
         }

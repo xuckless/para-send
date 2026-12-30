@@ -57,15 +57,21 @@ pub fn addresses() -> Vec<Ipv4Addr> {
     addresses
 }
 
+/// Whether `ip` is this computer, by any of its networks.
+pub fn is_here(ip: IpAddr) -> bool {
+    ip.is_loopback() || if_addrs::get_if_addrs().unwrap_or_default().iter().any(|network| network.ip() == ip)
+}
+
 /// What a device looks like. To add one: a row in [`FORMS`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Form {
     Laptop,
     Desktop,
+    Phone,
 }
 
-const FORMS: [(Form, &str); 2] = [(Form::Laptop, "laptop"), (Form::Desktop, "desktop")];
+const FORMS: [(Form, &str); 3] = [(Form::Laptop, "laptop"), (Form::Desktop, "desktop"), (Form::Phone, "phone")];
 
 impl Form {
     /// A computer with a battery is a laptop.

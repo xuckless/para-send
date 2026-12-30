@@ -1,5 +1,3 @@
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt as _;
 use std::{
     fs::{self, File, OpenOptions, TryLockError},
     io::{self, Read},
@@ -7,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime},
 };
 
 use serde::{Deserialize, Serialize};
@@ -145,7 +143,8 @@ impl Receiver {
             }
             Request::Send { entries } => self.receive(&mut link, &entries, &stop, room),
             Request::Text { text } => {
-                let welcome = self.welcome(&link, Question::AcceptText { peer: &link.peer, text: &text }, room);
+                let welcome =
+                    self.is_yes(&link.peer, Question::AcceptText { peer: &link.peer, text: &text }, &link.tcp, room);
                 let Link { stream, peer, .. } = &mut link;
                 if answered(stream, welcome.map(|yes| yes.then_some(())))?.is_none() {
                     return Ok(());
@@ -160,22 +159,22 @@ impl Receiver {
         }
     }
 
-    /// Who may send: a paired device always, anyone else when the person says so.
-    fn welcome(&self, link: &Link, question: Question, room: &Room) -> Result<bool, Error> {
+    /// Whether `peer` may send what `question` is about. Asks the person when what they chose doesn't say. Every
+    /// protocol goes by this.
+    pub fn is_yes(&self, peer: &Peer, question: Question, tcp: &TcpStream, room: &Room) -> Result<bool, Error> {
+        let is_paired = || Ok::<_, Error>(self.trust.all()?.contains_key(&peer.id));
         let is_welcome = match (self.accepts)() {
             Accepts::Nobody => false,
-            Accepts::Paired => self.trust.all()?.contains_key(&link.peer.id),
+            Accepts::Paired => is_paired()?,
             // Files land in a folder and wait there. The clipboard is what gets pasted next, so a stranger still asks.
-            Accepts::Everyone => {
-                matches!(question, Question::Accept { .. }) || self.trust.all()?.contains_key(&link.peer.id)
-            }
+            Accepts::Everyone => matches!(question, Question::Accept { .. }) || is_paired()?,
         };
-        if is_welcome { Ok(true) } else { room.ask(|| (self.ask)(question, &Line(&link.tcp))).ok_or(Error::Busy) }
+        if is_welcome { Ok(true) } else { room.ask(|| (self.ask)(question, &Line(tcp))).ok_or(Error::Busy) }
     }
 
     fn receive(&self, link: &mut Link, entries: &[Entry], stop: &Stop, room: &Room) -> Result<(), Error> {
         let ready = check(entries).and_then(|Checked { paths, size }| {
-            if !self.welcome(link, Question::Accept { peer: &link.peer, entries, size }, room)? {
+            if !self.is_yes(&link.peer, Question::Accept { peer: &link.peer, entries, size }, &link.tcp, room)? {
                 return Ok(None);
             }
             let staging = Staging::open((self.destination)(), &link.peer, entries, paths)?;
@@ -192,30 +191,22 @@ impl Receiver {
         let mut chunk = vec![0; CHUNK];
         let mut damaged = Vec::new();
         for (index, (entry, have)) in entries.iter().zip(have).enumerate() {
-            let Kind::File { size: length, modified, executable } = entry.kind else { continue };
+            let Kind::File { size: length, .. } = entry.kind else { continue };
             let path = staging.path(index);
             let mut file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path)?;
             let mut hash = blake3::Hasher::new();
-            pump(&mut file, &mut io::sink(), have, &mut chunk, &mut hash, |_| {})?;
-            pump(stream, &mut file, length - have, &mut chunk, &mut hash, |moved| {
-                done += moved;
+            pump(&mut file, &mut io::sink(), have, &mut chunk, |part| {
+                hash.update(part);
+            })?;
+            pump(stream, &mut file, length - have, &mut chunk, |part| {
+                hash.update(part);
+                done += part.len() as u64;
                 (self.tell)(Event::Progress { peer, done, size });
             })?;
             let mut sent = [0; 32];
             stream.read_exact(&mut sent)?;
             if hash.finalize() == sent {
-                if let Some(time) = modified.and_then(|ms| UNIX_EPOCH.checked_add(Duration::from_millis(ms))) {
-                    file.set_modified(time)?;
-                }
-                #[cfg(unix)]
-                if executable {
-                    // For whoever may read it, and nobody else.
-                    let mut permissions = file.metadata()?.permissions();
-                    permissions.set_mode(permissions.mode() | (permissions.mode() & 0o444) >> 2);
-                    file.set_permissions(permissions)?;
-                }
-                #[cfg(not(unix))]
-                let _ = executable;
+                entry.kind.dress(&file)?;
             } else {
                 fs::remove_file(&path)?;
                 damaged.push(index);
@@ -268,7 +259,7 @@ fn sweep(destination: &Path) {
 }
 
 /// Where a transfer lives until all of it is here and verified.
-struct Staging {
+pub struct Staging {
     destination: PathBuf,
     folder: PathBuf,
     /// For each entry, where it is under `folder/files`.
@@ -278,7 +269,8 @@ struct Staging {
 }
 
 impl Staging {
-    fn open(destination: PathBuf, peer: &Peer, entries: &[Entry], paths: Vec<String>) -> Result<Self, Error> {
+    /// `paths` are those [`check`] gave for `entries`.
+    pub fn open(destination: PathBuf, peer: &Peer, entries: &[Entry], paths: Vec<String>) -> Result<Self, Error> {
         // Not made anew: it may be on a drive that isn't plugged in.
         if !destination.is_dir() {
             return Err(Error::NoFolder);
@@ -298,12 +290,12 @@ impl Staging {
         Ok(Self { destination, folder, paths, lock })
     }
 
-    fn path(&self, index: usize) -> PathBuf {
+    pub fn path(&self, index: usize) -> PathBuf {
         self.folder.join("files").join(&self.paths[index])
     }
 
     /// Makes the folders, and says how much of each file an earlier try left here.
-    fn prepare(&self, entries: &[Entry], size: u64) -> Result<Vec<u64>, Error> {
+    pub fn prepare(&self, entries: &[Entry], size: u64) -> Result<Vec<u64>, Error> {
         let mut have = Vec::with_capacity(entries.len());
         for (index, entry) in entries.iter().enumerate() {
             let path = self.path(index);
@@ -331,7 +323,7 @@ impl Staging {
     }
 
     /// Moves the finished files and folders to where the person looks for them.
-    fn deliver(self) -> Result<Vec<PathBuf>, Error> {
+    pub fn deliver(self) -> Result<Vec<PathBuf>, Error> {
         // Finding a free name and taking it is two steps, too; two transfers must not find the same one.
         let _tidying = tidying();
         let mut items = Vec::new();
@@ -340,10 +332,20 @@ impl Staging {
             fs::rename(self.folder.join("files").join(path), &place)?;
             items.push(place);
         }
+        self.clear();
+        Ok(items)
+    }
+
+    /// Gives up what is here, for a sender that can't carry on where it stopped.
+    pub fn discard(self) {
+        let _tidying = tidying();
+        self.clear();
+    }
+
+    /// What is left is ours to tidy, now or in a later sweep. The caller holds [`TIDYING`].
+    fn clear(self) {
         drop(self.lock);
-        // Everything has arrived; what is left is ours to tidy, now or in a later sweep.
         let _ = fs::remove_dir_all(&self.folder);
         let _ = fs::remove_dir(self.destination.join(STAGING));
-        Ok(items)
     }
 }

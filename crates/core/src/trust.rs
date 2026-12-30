@@ -22,7 +22,7 @@ impl Trust {
         store::read(&self.path)
     }
 
-    pub(crate) fn add(&self, peer: &Peer) -> Result<(), Error> {
+    pub fn add(&self, peer: &Peer) -> Result<(), Error> {
         self.change(|all| all.insert(peer.id, peer.name.clone()))
     }
 

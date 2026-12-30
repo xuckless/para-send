@@ -8,7 +8,7 @@ use crate::{Entry, Error};
 
 /// Room for a list of about 100,000 files, and a bound on what a stranger can make us hold.
 const LONGEST_MESSAGE: u32 = 16 << 20;
-pub(crate) const CHUNK: usize = 256 << 10;
+pub const CHUNK: usize = 256 << 10;
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Hello {
@@ -77,14 +77,13 @@ pub(crate) fn read_message<T: DeserializeOwned>(from: &mut (impl Read + ?Sized))
     Ok(serde_json::from_slice(&json)?)
 }
 
-/// Moves exactly `length` bytes by way of `chunk`, hashing them.
-pub(crate) fn pump(
+/// Moves exactly `length` bytes by way of `chunk`, showing each part to `seen` once it is there.
+pub fn pump(
     from: &mut (impl Read + ?Sized),
     to: &mut (impl Write + ?Sized),
     length: u64,
     chunk: &mut [u8],
-    hash: &mut blake3::Hasher,
-    mut moved: impl FnMut(u64),
+    mut seen: impl FnMut(&[u8]),
 ) -> io::Result<()> {
     let mut left = length;
     while left > 0 {
@@ -94,9 +93,8 @@ pub(crate) fn pump(
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
         to.write_all(&chunk[..count])?;
-        hash.update(&chunk[..count]);
+        seen(&chunk[..count]);
         left -= count as u64;
-        moved(count as u64);
     }
     Ok(())
 }
