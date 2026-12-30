@@ -8,9 +8,10 @@ use std::{
 
 use clap::{Parser, Subcommand};
 use para_send_core::{
-    Accepts, Error, Event, Identity, Kind, Limits, PORT, Peer, Question, Receiver, Source, Stop, Target, Trust,
+    Accepts, Error, Event, Found, Identity, Kind, Limits, PORT, Peer, Question, Receiver, Source, Stop, Target, Trust,
     announce, browse, bytes, clean, collect, pair, resolve, send, send_text, this_computer, total_size,
 };
+use para_send_localsend::LocalSend;
 
 /// Send files between your computers over the local network.
 ///
@@ -80,14 +81,22 @@ fn run(args: Args) -> Result<(), Error> {
         }
         Command::List => {
             let paired = trust.all()?;
-            for device in browse(LOOKING)?.iter().filter(|device| device.id != me.id) {
-                let pairing = if paired.contains_key(&device.id) { "paired" } else { "" };
-                println!("{}  {:8} {:7} {}", device.id.short(), device.os, pairing, device.name);
+            for Found { id, os, name, .. } in &Near::look(&me)?.all() {
+                let pairing = if paired.contains_key(id) { "paired" } else { "" };
+                println!("{}  {os:9} {pairing:7} {name}", id.short());
             }
             Ok(())
         }
         Command::Pair { device } => {
-            let target = find(&device, &me, &trust)?;
+            let near = Near::look_unless_address(&device, &me)?;
+            let target = find(&device, &trust, || Ok(near.all()))?;
+            if let Some(localsend) = near.by_localsend(&target) {
+                if confirm("It has LocalSend, which has no code to compare. Always accept what it sends?") {
+                    let peer = localsend.pair(&trust, &target, &Stop::default())?;
+                    println!("Always accepting from {}.", peer.name);
+                }
+                return Ok(());
+            }
             match pair(&me, &trust, &target, &Stop::default(), |peer, code, _| confirm(&same_code(peer, code)))? {
                 Some(peer) => println!("Paired with {}.", peer.name),
                 None => println!("Not paired."),
@@ -100,13 +109,30 @@ fn run(args: Args) -> Result<(), Error> {
                 eprintln!("skipped {} (a link, or not a file)", shown(path));
             }
             let size = size_of(&found.sources)?;
-            let target = find(&device, &me, &trust)?;
+            let near = Near::look_unless_address(&device, &me)?;
+            let target = find(&device, &trust, || Ok(near.all()))?;
             let mut progress = Progress::new(size);
-            send(&me, &target, &found.sources, &Stop::default(), |done| progress.show(done))?;
+            match near.by_localsend(&target) {
+                Some(localsend) => {
+                    let show = |done| progress.show(done);
+                    let left_out = localsend.send(&target, &found.sources, &Stop::default(), show)?;
+                    if left_out > 0 {
+                        eprintln!("{left_out} left out (an empty folder, or not wanted there)");
+                    }
+                }
+                None => send(&me, &target, &found.sources, &Stop::default(), |done| progress.show(done))?,
+            }
             progress.finish();
             Ok(())
         }
-        Command::Text { device, text } => send_text(&me, &find(&device, &me, &trust)?, &text, &Stop::default()),
+        Command::Text { device, text } => {
+            let near = Near::look_unless_address(&device, &me)?;
+            let target = find(&device, &trust, || Ok(near.all()))?;
+            match near.by_localsend(&target) {
+                Some(localsend) => localsend.send_text(&target, &text, &Stop::default()),
+                None => send_text(&me, &target, &text, &Stop::default()),
+            }
+        }
         Command::Id => {
             println!("{}\n{}", me.name(), me.id);
             Ok(())
@@ -120,8 +146,8 @@ fn receive(me: Arc<Identity>, trust: Trust, destination: PathBuf, port: u16) -> 
     let port = listener.local_addr()?.port();
     let _visible = announce(&me, port)?;
     println!("{} is receiving into {} (port {port})", me.name(), destination.display());
-    let receiver = Receiver {
-        me,
+    let receiver = Arc::new(Receiver {
+        me: me.clone(),
         trust,
         destination: Box::new(move || destination.clone()),
         ask: Box::new(|question, _| {
@@ -153,20 +179,65 @@ fn receive(me: Arc<Identity>, trust: Trust, destination: PathBuf, port: u16) -> 
         }),
         accepts: Box::new(|| Accepts::Paired),
         limits: Limits::default(),
-    };
-    Arc::new(receiver).serve(&listener)
+    });
+    let _visible = LocalSend::start(me, Some(receiver.clone()), |_| {})
+        .inspect_err(|error| eprintln!("LocalSend devices can't see this one: {error}"));
+    receiver.serve(&listener)
 }
 
-fn find(device: &str, me: &Identity, trust: &Trust) -> Result<Target, Error> {
-    // A bare name is first looked for nearby: some networks answer for any name at all.
-    if device.contains(['.', ':'])
+/// The other devices with Para Send.
+fn own(me: &Identity) -> Result<Vec<Found>, Error> {
+    let mut found = browse(LOOKING)?;
+    found.retain(|found| found.id != me.id);
+    Ok(found)
+}
+
+/// Who is on this network.
+struct Near {
+    own: Vec<Found>,
+    /// Missing when it can't run here, which is no reason not to send to the others.
+    localsend: Option<Arc<LocalSend>>,
+}
+
+impl Near {
+    fn look(me: &Arc<Identity>) -> Result<Self, Error> {
+        let localsend = LocalSend::start(me.clone(), None, |_| {});
+        let localsend = localsend.inspect_err(|error| eprintln!("can't look for LocalSend devices: {error}")).ok();
+        Ok(Self { own: own(me)?, localsend })
+    }
+
+    /// Looks for nobody when `device` says where it is.
+    fn look_unless_address(device: &str, me: &Arc<Identity>) -> Result<Self, Error> {
+        if is_address(device) { Ok(Self { own: Vec::new(), localsend: None }) } else { Self::look(me) }
+    }
+
+    /// One that has both is one device, and Para Send is the better way to it.
+    fn all(&self) -> Vec<Found> {
+        let mut all = self.own.clone();
+        let others = self.localsend.iter().flat_map(|localsend| localsend.near());
+        all.extend(others.filter(|other| self.own.iter().all(|own| own.id != other.id)));
+        all
+    }
+
+    /// The way to a device that has only LocalSend.
+    fn by_localsend(&self, target: &Target) -> Option<&LocalSend> {
+        let is_own = self.own.iter().any(|own| Some(own.id) == target.expected);
+        self.localsend.as_deref().filter(|_| target.expected.is_some() && !is_own)
+    }
+}
+
+/// A bare name is no address: some networks answer for any name at all.
+fn is_address(device: &str) -> bool {
+    device.contains(['.', ':'])
+}
+
+fn find(device: &str, trust: &Trust, near: impl FnOnce() -> Result<Vec<Found>, Error>) -> Result<Target, Error> {
+    if is_address(device)
         && let Some(target) = Target::at(device)
     {
         return Ok(target);
     }
-    let mut found = browse(LOOKING)?;
-    found.retain(|found| found.id != me.id);
-    resolve(device, &found, &trust.all()?)
+    resolve(device, &near()?, &trust.all()?)
 }
 
 fn describe(peer: &Peer) -> String {

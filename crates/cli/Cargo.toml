@@ -12,3 +12,4 @@ workspace = true
 [dependencies]
 clap = { version = "4.6.10", features = ["color", "derive", "env", "error-context", "help", "std", "suggestions", "usage"], default-features = false }
 para-send-core = { path = "../core" }
+para-send-localsend = { path = "../localsend" }
