@@ -29,10 +29,13 @@ pub struct Info {
     /// Only over multicast: whether an answer is wanted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     announce: Option<bool>,
+    /// Ours, which LocalSend passes over: there is no one here to send to, only a command that looks for others.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_only_looking: bool,
 }
 
 impl Info {
-    pub fn of(me: &Identity, port: u16) -> Self {
+    pub fn of(me: &Identity, port: u16, is_only_looking: bool) -> Self {
         let model = match std::env::consts::OS {
             "macos" => "macOS",
             "windows" => "Windows",
@@ -50,6 +53,7 @@ impl Info {
             protocol: "https".to_owned(),
             download: false,
             announce: None,
+            is_only_looking,
         }
     }
 

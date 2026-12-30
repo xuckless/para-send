@@ -126,7 +126,7 @@ impl LocalSend {
     }
 
     fn info(&self) -> Info {
-        Info::of(&self.me, self.port)
+        Info::of(&self.me, self.port, self.receiver.is_none())
     }
 
     /// Says this device is here. Everyone who hears it answers with who they are, by [`Info`] to our server.
@@ -185,6 +185,9 @@ impl LocalSend {
 
     /// `id` is proven, and it is at `at`.
     fn note(&self, id: DeviceId, info: &Info, at: SocketAddr) {
+        if info.is_only_looking {
+            return;
+        }
         let mut seen = lock(&self.seen);
         if seen.len() >= MOST_DEVICES && !seen.contains_key(&id) {
             return;
@@ -362,6 +365,12 @@ mod tests {
         let only_sends = LocalSend::open(me, None, |_| false, |_| {}).unwrap();
         let c = Target { addresses: vec![([127, 0, 0, 1], only_sends.port).into()], expected: None };
         assert!(matches!(send(&c), Err(Error::Declined)));
+        let meets_b = |here: &LocalSend| {
+            Line::new(here, &b.target(), &Stop::default()).ask("register", &here.info()).unwrap();
+            b.here.near().len()
+        };
+        assert_eq!(meets_b(&only_sends), 0, "there is no one there to send to");
+        assert_eq!(meets_b(&a.here), 1);
         let wrong = Target { expected: Some(a.here.me.id), ..b.target() };
         assert!(matches!(send(&wrong), Err(Error::WrongDevice { .. })));
         assert!(matches!(send(&a.target()), Err(Error::Myself)));
