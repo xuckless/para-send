@@ -337,7 +337,7 @@ fn a_file_that_changes_on_the_way_is_not_sent() {
         send(&a.me, &target, &sources, &Stop::default(), |_| {}).unwrap();
         assert_eq!(fs::read(b.inbox().join("big.bin")).unwrap(), whole, "{name}: sent again");
         fs::remove_file(b.inbox().join("big.bin")).unwrap();
-        fs::File::open(&big).unwrap().set_modified(date).unwrap();
+        fs::File::options().write(true).open(&big).unwrap().set_modified(date).unwrap();
     }
 }
 
