@@ -2,7 +2,7 @@
 
 use std::{
     env, io,
-    net::{IpAddr, Ipv4Addr, TcpListener},
+    net::{IpAddr, Ipv4Addr, TcpListener, UdpSocket},
     path::PathBuf,
     sync::OnceLock,
 };
@@ -39,14 +39,20 @@ pub fn listen(port: u16) -> Result<TcpListener, Error> {
 /// Where others can reach this computer, for adding it by address: the likeliest first.
 pub fn addresses() -> Vec<Ipv4Addr> {
     let networks = if_addrs::get_if_addrs().unwrap_or_default();
+    // The one that leads out of here. Choosing a way sends nothing, and the address is one nobody has (RFC 5737).
+    let usual = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
+        .and_then(|socket| socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).and_then(|()| socket.local_addr()))
+        .map(|address| address.ip());
     let mut addresses: Vec<_> = networks
         .iter()
+        // Containers leave networks behind that nothing is on.
+        .filter(|network| network.is_oper_up())
         .filter_map(|network| match network.ip() {
             IpAddr::V4(ip) if !ip.is_loopback() && !ip.is_link_local() => Some(ip),
             _ => None,
         })
         .collect();
-    addresses.sort_by_key(|ip| (!ip.is_private(), *ip));
+    addresses.sort_by_key(|ip| (usual.as_ref().ok() != Some(&IpAddr::V4(*ip)), !ip.is_private(), *ip));
     addresses.dedup();
     addresses
 }
