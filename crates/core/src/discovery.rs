@@ -2,14 +2,14 @@
 
 use std::{
     collections::{BTreeMap, btree_map::Entry},
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     thread,
     time::{Duration, Instant},
 };
 
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 
-use crate::{DeviceId, Error, Form, Identity, Target, clean};
+use crate::{DeviceId, Error, Form, Identity, Target, clean, this_computer::is_here};
 
 const SERVICE: &str = "_parasend._tcp.local.";
 
@@ -125,6 +125,10 @@ fn hear(there: &mut BTreeMap<String, Found>, event: ServiceEvent) {
             let mut addresses: Vec<_> =
                 service.get_addresses_v4().into_iter().map(|ip| SocketAddr::from((ip, port))).collect();
             addresses.sort();
+            if is_all_here(&addresses, is_here) {
+                there.remove(service.get_fullname());
+                return;
+            }
             let found = Found {
                 id,
                 name: clean(says("name")),
@@ -139,6 +143,12 @@ fn hear(there: &mut BTreeMap<String, Found>, event: ServiceEvent) {
         }
         _ => {}
     }
+}
+
+/// Whether what has these addresses is on this computer, so not another device. One of them being ours is not enough:
+/// every computer with containers has the same few addresses for them.
+fn is_all_here(addresses: &[SocketAddr], is_here: fn(IpAddr) -> bool) -> bool {
+    !addresses.is_empty() && addresses.iter().all(|address| is_here(address.ip()))
 }
 
 /// Which device the person means by `wanted`: a name, or the start of an id. A paired device's name means that device
@@ -177,6 +187,21 @@ mod tests {
         let ports: Vec<Vec<_>> =
             devices.iter().map(|one| one.addresses.iter().map(SocketAddr::port).collect()).collect();
         assert_eq!(ports, [vec![1, 2], vec![3]]);
+    }
+
+    #[test]
+    fn what_is_on_this_computer_is_no_other_device() {
+        let (ours, containers, theirs) = ([10, 0, 0, 1], [172, 17, 0, 1], [10, 0, 0, 2]);
+        for (name, addresses, expected) in [
+            ("another copy here", vec![ours, containers], true),
+            ("another computer", vec![theirs], false),
+            ("another computer with containers", vec![containers, theirs], false),
+            ("no address yet", vec![], false),
+        ] {
+            let addresses: Vec<_> = addresses.into_iter().map(|ip| SocketAddr::from((ip, 1))).collect();
+            let is_here = |ip: IpAddr| ip == IpAddr::from([10, 0, 0, 1]) || ip == IpAddr::from([172, 17, 0, 1]);
+            assert_eq!(is_all_here(&addresses, is_here), expected, "{name}");
+        }
     }
 
     #[test]
