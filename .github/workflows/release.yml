@@ -99,6 +99,7 @@ jobs:
           Get-Content app.log
           if ($app.HasExited) { throw "The app stopped: $($app.ExitCode)" }
           Stop-Process $app -PassThru | Wait-Process
+          Get-Process para-send* | Format-Table Id, ProcessName, HasExited, StartTime
           $env:PARA_SEND_UNINSTALL = '1'
           Get-Content -Raw install.ps1 | Invoke-Expression
           if (Test-Path "$env:LOCALAPPDATA\Programs\Para Send") { throw 'It is still there.' }

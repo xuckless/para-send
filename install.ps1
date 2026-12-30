@@ -5,7 +5,8 @@
     $ErrorActionPreference = 'Stop'
     # The progress bar makes a download many times slower in Windows PowerShell.
     $ProgressPreference = 'SilentlyContinue'
-    if (Get-Process para-send-app, para-send -ErrorAction SilentlyContinue) {
+    # One that was just stopped can still be listed for a while.
+    if (Get-Process para-send-app, para-send -ErrorAction SilentlyContinue | Where-Object { -not $_.HasExited }) {
         throw 'Para Send is running. Quit it from its icon by the clock, then run this again.'
     }
 
