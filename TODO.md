@@ -2,7 +2,7 @@
 
 Milestones in order. Decisions live in [AGENTS.md](AGENTS.md). Tick a box only when it is checked, not when it is written.
 
-## M1: the engine and the command line · BUILT, one check left
+## M1: the engine and the command line · DONE
 
 - [x] Identity: one certificate per install, kept private to the user
 - [x] Discovery over mDNS; a name that belongs to a paired device can't be taken by another
@@ -11,7 +11,7 @@ Milestones in order. Decisions live in [AGENTS.md](AGENTS.md). Tick a box only w
 - [x] Stream to disk, verify, resume after a cut, never overwrite
 - [x] `para-send receive | list | pair | send | id`
 - [x] Measured: receiver memory and speed on a large file
-- [ ] Two real computers, not two processes on one
+- [x] Two real computers, not two processes on one: a Mac and a Linux PC over Wi-Fi, 36 to 55 MB/s
 
 ## M2: the app, tray popover first · IN PROGRESS (owner, 2026-12-23: the app before the rest of the engine)
 
@@ -44,7 +44,10 @@ The app:
       name, who is accepted from, history on or off, light and dark, colour, language, keep running or not
 - [ ] Have someone who speaks them read the Spanish, French, German and Portuguese
 - [ ] Parallax: files dragged over the macOS tray icon as a `TrayEvent` (its repo, its rules)
-- [ ] Windows and Linux: run it there; does the shortcut open the popover in the middle of a drag?
+- [x] Linux: run it there (GNOME on Wayland)
+- [ ] Windows: run it there
+- [ ] Windows and Linux: does the shortcut open the popover in the middle of a drag?
+- [ ] Parallax: the tray says whether anything shows it (its repo). Until then `shell.rs` asks D-Bus on Linux
 
 ## M3: the rest of the engine
 
@@ -69,7 +72,8 @@ The app:
 
 ## M5: everyone else
 
-- [ ] `crates/localsend`: discovery, send and receive with LocalSend v2 devices, always asking
+- [x] `crates/localsend`: discovery, send and receive with LocalSend v2 devices, under the same permissions
+- [ ] LocalSend on a phone, and one that wants a PIN
 - [ ] Browser link and QR code for people without the app; marked as unencrypted
 - [ ] First release: installers, signing, updater
 

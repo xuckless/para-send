@@ -17,14 +17,15 @@ file arrives.
   where it stopped.
 - **Not only files.** Write or paste text, a link or a picture, and pick a computer. Text goes to its clipboard.
 - **Yours.** Light or dark, your colour, your name for the computer, in English, Spanish, French, German or Portuguese.
+- **Talks to LocalSend.** Phones and computers that have LocalSend show up beside the others, and see yours.
 - **Over a VPN too.** Add a computer by its address in Settings.
 
 Open it from anywhere with <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>S</kbd> (<kbd>⌃⌥S</kbd> on a Mac).
 
 ## State
 
-Built, used and measured on macOS. The Windows and Linux versions have never been run by anyone: expect rough edges.
-There is no installer yet, and it does not talk to LocalSend.
+Built, used and measured on macOS, and tried on Linux with GNOME. The Windows version has never been run by anyone:
+expect rough edges. There is no installer yet.
 
 ## Build
 
@@ -46,7 +47,8 @@ sudo apt install build-essential cmake pkg-config libfontconfig-dev libfreetype-
 ./crates/app/install-linux.sh
 ```
 
-GNOME shows tray icons only with the AppIndicator extension. Without one, open Para Send from the app menu.
+GNOME shows tray icons only with the AppIndicator extension. Without one, Para Send opens its window when it starts;
+open it again from the app menu.
 
 **Windows**
 

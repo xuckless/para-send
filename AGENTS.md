@@ -61,11 +61,12 @@ One buffer serves a whole transfer. One for each file left 8 MB of holes behind 
 |---|---|---|
 | `crates/core` (`para-send-core`) | identity, discovery, pairing, trust, transfers | here |
 | `crates/cli` (`para-send`) | the command line | here |
-| `crates/app` | the Parallax app: tray, popover, window | here; run on macOS only |
+| `crates/app` | the Parallax app: tray, popover, window | here; run on macOS and Linux |
 | `crates/icons` | draws every icon file from the SVGs in `crates/app/assets`: `cargo run -p para-send-icons` | here |
-| `crates/localsend` | talking to LocalSend devices | M5 |
+| `crates/localsend` | talking to LocalSend devices | here |
 
-Dependencies point one way: `cli`, `app` and `localsend` depend on `core`; `core` depends on none of them and knows no UI.
+Dependencies point one way: `cli` and `app` depend on `localsend` and `core`, `localsend` on `core`; `core` depends on none
+of them and knows no UI.
 
 ## Architecture decisions
 
@@ -79,8 +80,10 @@ Settled. Only the owner reopens one.
   gates that behind an entitlement. Across a VPN, a device is added by address.
 - **A device is its certificate.** One self-signed P-256 certificate per install; the device's id is its SHA-256. This
   is also LocalSend's fingerprint, so one identity serves both.
-- **Our own protocol first, LocalSend as a separate crate.** Its limits never leak into ours. A LocalSend device can
-  never be "paired": it is always asked about.
+- **Our own protocol first, LocalSend as a separate crate.** Its limits never leak into ours. A device that has both is
+  shown once and reached by ours.
+- **Permissions hold for LocalSend devices too** (owner, 2026-12-29). LocalSend has no code to compare, so "Always
+  accept" stands where "Pair" does: it goes one way, and trusts the key the device proved to hold at that moment.
 
 ### The protocol (version 1)
 
@@ -94,6 +97,17 @@ multiplexing. Control messages are a 4-byte big-endian length and JSON; file con
    that did not match, if any.
 4. **Pair:** a commitment, then two nonces, then both people compare a six-digit code. The commitment is what stops
    someone in the middle from searching for keys that give a matching code. Don't remove it to save a round trip.
+
+### LocalSend (its protocol, version 2)
+
+- Announcements go to 224.0.0.167:53317 as this appears, then once a minute. A device that says nothing for 150 s is
+  forgotten. The answer to one is an HTTPS request, never UDP: LocalSend 1.19 no longer listens for that.
+- The server takes port 53317 when it is free and any other when a LocalSend has it, so both can run on one computer.
+- **What is on this computer is never shown to it,** and it can't send to itself, by either protocol.
+- Announcements are heard on the group's own address, as an older LocalSend on a Mac keeps the port for every other one.
+- Its files carry no whole-file hash unless the sender gives one, and nothing resumes. Empty folders can't be sent.
+- Checked 2026-12-29 between a Mac and a Linux PC with LocalSend's own 1.19.2 command line: files, folders and text both ways, declined,
+  accepted, always accepted.
 
 ### Receiving
 
