@@ -25,7 +25,8 @@ CPU while it animates.
 ## Working rules (owner)
 
 - **No AI attribution** in commits, PRs, issues, releases or any message, and no session links anywhere.
-- Commit locally, one concern per commit, imperative subject. **Pushing, publishing and releasing wait for the owner.**
+- One concern per commit, imperative subject. **Everything goes straight to `main`, with no pull requests** (owner,
+  2026-12-30). Publishing and releasing wait for the owner.
 - Commit as `xuckless <xuckless@users.noreply.github.com>`.
 - Parallax fixes go to the Parallax repo under its own `AGENTS.md`, never as a fork or a workaround here.
 - Before finishing: `cargo fmt --all`, `cargo clippy --workspace --all-targets`, `cargo test --workspace`.
