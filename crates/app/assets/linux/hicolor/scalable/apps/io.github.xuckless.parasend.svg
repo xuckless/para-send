@@ -1,0 +1,24 @@
+<!-- The app icon, 32 px and up. After a change: cargo run -p para-send-icons -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2FD3A2"/>
+      <stop offset="1" stop-color="#077F6B"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity=".45"/>
+      <stop offset=".5" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="water" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#D3F6EA"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="115" fill="url(#tile)"/>
+  <rect x="3" y="3" width="506" height="506" rx="112" fill="none" stroke="url(#rim)" stroke-width="6"/>
+  <!-- the screen, and what has arrived so far -->
+  <rect x="117" y="131" width="278" height="196" rx="30" fill="#04584C" fill-opacity=".55" stroke="#FFFFFF" stroke-width="20"/>
+  <path fill="url(#water)" d="M137 236 C168 210 205 210 240 230 S330 262 375 222 V293 a14 14 0 0 1 -14 14 H151 a14 14 0 0 1 -14 -14 Z"/>
+  <!-- the keyboard's edge -->
+  <path fill="#FFFFFF" d="M70 353 H442 V359 a28 28 0 0 1 -28 28 H98 a28 28 0 0 1 -28 -28 Z"/>
+</svg>

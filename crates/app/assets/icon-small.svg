@@ -1,0 +1,12 @@
+<!-- The app icon under 32 px: fewer, thicker lines on a 16 px grid. After a change: cargo run -p para-send-icons -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2BCB9B"/>
+      <stop offset="1" stop-color="#077F6B"/>
+    </linearGradient>
+  </defs>
+  <rect width="16" height="16" rx="3.6" fill="url(#tile)"/>
+  <path fill="#FFFFFF" fill-rule="evenodd" d="M4 3 H12 a1 1 0 0 1 1 1 V10 H3 V4 a1 1 0 0 1 1 -1 Z M4 4 V7 H12 V4 Z"/>
+  <path fill="#FFFFFF" d="M2 11 H14 V12 a1 1 0 0 1 -1 1 H3 a1 1 0 0 1 -1 -1 Z"/>
+</svg>

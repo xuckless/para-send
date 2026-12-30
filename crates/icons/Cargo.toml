@@ -1,0 +1,16 @@
+[package]
+name = "para-send-icons"
+description = "Draws every icon file Para Send ships from the three SVGs in crates/app/assets."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+ico = "0.6"
+resvg = { version = "0.51", default-features = false }
+thiserror = "2.0.24"
