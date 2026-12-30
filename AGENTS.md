@@ -53,6 +53,10 @@ small files). Measured 2026-12-23 with 0.10: 42 MB with the window open. Receivi
 629 MB costs the UI thread 1.9 % of a core, and at rest it does nothing at all, open or closed. `leaks` finds 272
 bytes.
 
+App on Linux, measured 2026-12-29 (GNOME on Wayland, NVIDIA driver, release build): 0 % CPU with the window closed and 0
+frames with it open, but 128 MB PSS either way, **over budget**. Most of it is the graphics drivers, of which Mesa's software one
+(with LLVM) is loaded without being used. Not yet looked into.
+
 One buffer serves a whole transfer. One for each file left 8 MB of holes behind in the allocator.
 
 ## Layout

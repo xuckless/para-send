@@ -29,7 +29,8 @@ The app:
 - [x] The device object: idle, waiting, filling, done, failed
 - [ ] Look at it dragged over and gone (hovered: done)
 - [x] Drop on a device; paste, then pick a device; pick files. Tested through the real view and engine (`flows.rs`)
-- [ ] The same by hand, dragging from Finder
+- [x] The same with a real drag on Linux, from GNOME's Files
+- [ ] The same by hand, dragging from Finder, and on Windows
 - [x] Answer requests and pairing codes in the popover, which never changes size
 - [ ] System notifications, with Accept, Decline and Show on them: written; macOS refused them to the ad hoc signed test
       build, and then the popover opens instead
@@ -37,6 +38,7 @@ The app:
 - [ ] Start at login: written, not tried
 - [ ] The popover stays open while you go and fetch files
 - [x] Measure every budget in AGENTS.md on macOS
+- [ ] Linux: 128 MB where 60 is allowed, most of it graphics drivers
 - [ ] Parallax: `Tray` says where its icon is without a click (its repo). Until then the shortcut opens the popover in the
       corner of the screen, unless the icon has been clicked before
 - [x] The check draws itself as something lands, the warning as it fails: once, never looping
@@ -57,7 +59,7 @@ The app:
 - [x] Clear out abandoned partial transfers after a week
 - [x] Unpair
 - [x] Add a device by address and remember it (VPN)
-- [ ] CI green on macOS, Windows and Linux
+- [x] CI green on macOS, Windows and Linux
 - [x] Try a device's addresses together instead of one after another
 - [ ] IPv6
 
