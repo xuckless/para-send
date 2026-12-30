@@ -75,8 +75,12 @@ main() {
         "") ;;
         *) die "Unknown option $1." ;;
     esac
-    case "$(uname -s) $(uname -m)" in
-        "Darwin "*) name=para-send-universal-apple-darwin.tar.gz ;;
+    machine=$(uname -m)
+    # A program made for Intel is told that every Mac is one.
+    [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" != 1 ] || machine=arm64
+    case "$(uname -s) $machine" in
+        "Darwin arm64") name=para-send-aarch64-apple-darwin.tar.gz ;;
+        "Darwin x86_64") name=para-send-x86_64-apple-darwin.tar.gz ;;
         "Linux x86_64") name=para-send-x86_64-unknown-linux-gnu.tar.gz ;;
         "Linux aarch64") name=para-send-aarch64-unknown-linux-gnu.tar.gz ;;
         *) die "There is no download for this computer. To build Para Send: https://github.com/xuckless/para-send#build" ;;

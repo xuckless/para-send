@@ -76,9 +76,13 @@ of them and knows no UI.
 
 Only when the owner says so. As Skink does it: files on GitHub, and one install script for each kind of system.
 
-1. Set the version in `Cargo.toml` and write `docs/release-notes.md`. A pull request that touches the packaging runs
-   `release.yml`: it builds for every OS, installs with the real scripts and starts the app.
-2. Push the tag `v<version>`. That publishes the release, then installs it everywhere with the public commands.
+1. Set the version in `Cargo.toml` and write `docs/release-notes.md`.
+2. If the packaging changed, start `release.yml` by hand first: it tests, builds for every OS, installs with the real
+   scripts and starts the app, and publishes nothing.
+3. Push the tag `v<version>`. That does the same, publishes, then installs it everywhere with the public commands.
+
+**CI runs only for a release** (owner, 2026-12-29): never on a pull request or a push to a branch. Builds that don't need
+each other run side by side, each kind of Mac on its own.
 
 Nothing is signed yet. What the scripts download opens anyway; an archive downloaded with a browser is stopped by macOS.
 

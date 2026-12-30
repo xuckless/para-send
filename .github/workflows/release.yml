@@ -1,11 +1,11 @@
-# Builds what people download, installs it the way they will, and starts it. A version tag also publishes it, and
-# then runs the public install scripts. The files have no version in their names, so that the address of the newest stays.
+# The only CI there is, and it runs only for a release: on a version tag, or started by hand to try one before its tag.
+# It tests, builds what people download, installs it the way they will, and starts it. A tag also publishes it, and then
+# runs the public install scripts. The files have no version in their names, so that the address of the newest stays.
 name: Release
 on:
   push:
     tags: ["v*"]
-  pull_request:
-    paths: [.github/workflows/release.yml, install.sh, install.ps1, scripts/**, about.toml, crates/app/parallax.toml]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -15,6 +15,28 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  format:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: cargo fmt --all --check
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - if: runner.os == 'Linux'
+        # What Parallax's own CI installs, and D-Bus for the tray.
+        run: >-
+          sudo apt-get update && sudo apt-get install -y libfontconfig-dev libfreetype-dev libwayland-dev
+          libx11-xcb-dev libxkbcommon-x11-dev libdbus-1-dev
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+
   licenses:
     runs-on: ubuntu-latest
     steps:
@@ -34,7 +56,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-latest, name: universal-apple-darwin }
+          # Each kind of Mac on its own, side by side.
+          - { os: macos-latest, name: aarch64-apple-darwin }
+          - { os: macos-15-intel, name: x86_64-apple-darwin }
           # The oldest there is: what is built here runs on every system with this C library or a newer one.
           - { os: ubuntu-22.04, name: x86_64-unknown-linux-gnu }
           - { os: ubuntu-22.04-arm, name: aarch64-unknown-linux-gnu }
@@ -46,19 +70,16 @@ jobs:
         run: >-
           sudo apt-get update && sudo apt-get install -y libfontconfig-dev libfreetype-dev libwayland-dev
           libx11-xcb-dev libxkbcommon-x11-dev libdbus-1-dev
-      - uses: Swatinem/rust-cache@v2.9.3
       - uses: actions/download-artifact@v8.0.2
         with:
           name: licenses
           path: target
 
       - if: runner.os == 'macOS'
-        env:
-          TARGETS: aarch64-apple-darwin x86_64-apple-darwin
         run: |
-          rustup target add $TARGETS
           cargo install --locked cargo-parallax@0.11.2
-          printf '\n[macos]\narchs = ["arm64", "x86_64"]\n' >> crates/app/parallax.toml
+          # It builds for arm64 unless told.
+          printf '\n[macos]\narchs = ["%s"]\n' "$(uname -m)" >> crates/app/parallax.toml
           scripts/package.sh
       - if: runner.os == 'Linux'
         run: scripts/package.sh
@@ -69,8 +90,6 @@ jobs:
         run: |
           cargo build --release --locked -p para-send -p para-send-app
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          # The cache brings back the last build's.
-          if (Test-Path target/package) { Remove-Item target/package -Recurse -Force }
           New-Item -ItemType Directory target/package/para-send
           Copy-Item target/release/para-send.exe, target/release/para-send-app.exe, LICENSE, target/THIRD_PARTY.html target/package/para-send
           Compress-Archive target/package/para-send target/package/para-send-x86_64-pc-windows-msvc.zip
@@ -83,7 +102,7 @@ jobs:
           if [ "$RUNNER_OS" = macOS ]; then
             codesign --verify --deep --strict "/Applications/Para Send.app"
             for program in "/Applications/Para Send.app/Contents/MacOS/para-send-app" ~/.local/bin/para-send; do
-              for arch in arm64 x86_64; do lipo "$program" -verify_arch $arch; done
+              lipo "$program" -verify_arch "$(uname -m)"
             done
             open "/Applications/Para Send.app"
             sleep 10
@@ -116,7 +135,7 @@ jobs:
 
   publish:
     if: github.ref_type == 'tag'
-    needs: build
+    needs: [format, test, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -132,7 +151,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           grep -qx "version = \"${TAG#v}\"" Cargo.toml
-          (cd files && sha256sum para-send-* > SHA256SUMS && cat SHA256SUMS && [ "$(wc -l < SHA256SUMS)" = 4 ])
+          (cd files && sha256sum para-send-* > SHA256SUMS && cat SHA256SUMS && [ "$(wc -l < SHA256SUMS)" = 5 ])
           gh release create "$TAG" --verify-tag --title "Para Send $TAG" --notes-file docs/release-notes.md \
             files/* install.sh install.ps1
 
@@ -141,7 +160,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - if: runner.os != 'Windows'
