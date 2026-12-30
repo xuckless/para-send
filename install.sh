@@ -42,7 +42,9 @@ add_to_path() {
             *) line="export PATH=\"$bin:\$PATH\"" ;;
         esac
         mkdir -p "${file%/*}"
-        printf '\n%s\n%s\n%s\n' "$begin" "$line" "$end" >> "$file"
+        # A last line without an end would run into ours.
+        if [ -f "$file" ] && [ -n "$(tail -c 1 "$file")" ]; then echo >> "$file"; fi
+        printf '%s\n%s\n%s\n' "$begin" "$line" "$end" >> "$file"
         echo "Added $bin to PATH in $file."
     done
 }
@@ -60,6 +62,8 @@ uninstall() {
         # Written into it, as it may be a link to where the person keeps theirs.
         cat "$kept" > "$file"
         rm -f "$kept"
+        # The one for fish held nothing else.
+        case "$file" in */para-send.fish) [ -s "$file" ] || rm -f "$file" ;; esac
     done
     echo "Para Send is gone. What you received is still there, and so are its settings."
 }
