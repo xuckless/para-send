@@ -4127,6 +4127,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "para-send-core",
+ "para-send-localsend",
 ]
 
 [[package]]
@@ -4138,6 +4139,7 @@ dependencies = [
  "futures-util",
  "log",
  "para-send-core",
+ "para-send-localsend",
  "parallax",
  "parallax-animated-svg",
  "parallax-desktop-app-lifecycle",
@@ -4182,6 +4184,20 @@ dependencies = [
  "ico",
  "resvg",
  "thiserror 2.0.27",
+]
+
+[[package]]
+name = "para-send-localsend"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "getrandom 0.4.4",
+ "para-send-core",
+ "serde",
+ "serde_json",
+ "socket2",
+ "tempfile",
+ "time",
 ]
 
 [[package]]
