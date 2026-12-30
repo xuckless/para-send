@@ -111,7 +111,8 @@ impl Here {
         loop {
             self.cx.run_until_parked_with_frame();
             if self.hub.read_with(&self.cx, |hub, _| done(hub)) {
-                return;
+                // It may have come after the frame was drawn.
+                return self.cx.run_until_parked_with_frame();
             }
             assert!(begun.elapsed() < Duration::from_secs(10), "waited too long for {what}");
             thread::sleep(Duration::from_millis(5));
