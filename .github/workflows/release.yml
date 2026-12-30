@@ -69,6 +69,8 @@ jobs:
         run: |
           cargo build --release --locked -p para-send -p para-send-app
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # The cache brings back the last build's.
+          if (Test-Path target/package) { Remove-Item target/package -Recurse -Force }
           New-Item -ItemType Directory target/package/para-send
           Copy-Item target/release/para-send.exe, target/release/para-send-app.exe, LICENSE, target/THIRD_PARTY.html target/package/para-send
           Compress-Archive target/package/para-send target/package/para-send-x86_64-pc-windows-msvc.zip
