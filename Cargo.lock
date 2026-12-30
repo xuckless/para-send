@@ -4150,6 +4150,7 @@ dependencies = [
  "serde",
  "tempfile",
  "winresource",
+ "zbus 5.19.2",
 ]
 
 [[package]]

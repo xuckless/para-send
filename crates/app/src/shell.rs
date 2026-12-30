@@ -159,8 +159,8 @@ fn start(only_copy: Option<SingleInstance>, cx: &mut App) {
     let at_login = lifecycle::is_start_at_login(NAME, cx);
     cx.spawn(async move |cx| {
         let (tray, shortcut, at_login) = (tray.await, shortcut.await, at_login.await);
+        let has_tray = tray.is_ok() && cx.background_spawn(async { is_tray_shown() }).await;
         cx.update(|cx| {
-            let has_tray = tray.is_ok();
             let shell = cx.global_mut::<Shell>();
             shell._tray = tray.inspect_err(|error| log::warn!("no tray icon: {error}")).ok();
             shell._shortcut = shortcut.inspect_err(|error| log::warn!("no shortcut: {error}")).ok();
@@ -173,6 +173,29 @@ fn start(only_copy: Option<SingleInstance>, cx: &mut App) {
         });
     })
     .detach();
+}
+
+/// Whether the desktop shows tray icons at all. Without something that does, as on GNOME as it comes, a tray icon is
+/// made without a complaint and never seen.
+#[cfg(target_os = "linux")]
+fn is_tray_shown() -> bool {
+    const BUS: &str = "org.freedesktop.DBus";
+    let answer = zbus::blocking::Connection::session().and_then(|bus| {
+        bus.call_method(
+            Some(BUS),
+            "/org/freedesktop/DBus",
+            Some(BUS),
+            "NameHasOwner",
+            &"org.kde.StatusNotifierWatcher",
+        )?
+        .body()
+        .deserialize()
+    });
+    answer.inspect_err(|error| log::warn!("cannot tell whether tray icons are shown: {error}")).unwrap_or(false)
+}
+#[cfg(not(target_os = "linux"))]
+fn is_tray_shown() -> bool {
+    true
 }
 
 /// Everything in `language`, or the system's.
