@@ -68,7 +68,12 @@ impl Info {
 
     /// The device that has proven to be `id`.
     pub fn peer(&self, id: DeviceId) -> Peer {
-        let form = if self.device_type.as_deref() == Some("mobile") { Form::Phone } else { Form::Desktop };
+        // An Android tablet doesn't say that it is one.
+        let form = match (self.device_type.as_deref(), self.device_model.as_deref()) {
+            (Some("mobile"), Some("iPad")) => Form::Tablet,
+            (Some("mobile"), _) => Form::Phone,
+            _ => Form::Desktop,
+        };
         // What matters about it is not its system.
         Peer { id, name: clean(&self.alias), os: "LocalSend".to_owned(), form }
     }

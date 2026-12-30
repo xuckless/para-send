@@ -69,9 +69,11 @@ pub enum Form {
     Laptop,
     Desktop,
     Phone,
+    Tablet,
 }
 
-const FORMS: [(Form, &str); 3] = [(Form::Laptop, "laptop"), (Form::Desktop, "desktop"), (Form::Phone, "phone")];
+const FORMS: [(Form, &str); 4] =
+    [(Form::Laptop, "laptop"), (Form::Desktop, "desktop"), (Form::Phone, "phone"), (Form::Tablet, "tablet")];
 
 impl Form {
     /// A computer with a battery is a laptop.

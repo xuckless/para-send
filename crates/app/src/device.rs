@@ -19,6 +19,7 @@ struct Shape {
 
 const LAPTOP: Shape = Shape { screen: (72., 47.), below: &[(92., 5.)] };
 const PHONE: Shape = Shape { screen: (31., 56.), below: &[] };
+const TABLET: Shape = Shape { screen: (44., 56.), below: &[] };
 const DESKTOP: Shape = Shape { screen: (80., 47.), below: &[(12., 6.), (32., 3.)] };
 /// Between the edge of the screen and what fills it.
 const BEZEL: f32 = 3.;
@@ -28,6 +29,7 @@ fn shape_of(form: Form) -> &'static Shape {
         Form::Laptop => &LAPTOP,
         Form::Desktop => &DESKTOP,
         Form::Phone => &PHONE,
+        Form::Tablet => &TABLET,
     }
 }
 
