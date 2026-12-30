@@ -73,8 +73,7 @@ impl MainWindow {
         }
     }
 
-    fn sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let here = *cx.default_global::<Page>();
+    fn sidebar(&self, here: Page, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let (colors, radius) = (theme.colors, theme.radius);
         let is_asked = !self.hub.read(cx).asks.is_empty();
@@ -219,8 +218,9 @@ pub fn row(
 
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let sidebar = self.sidebar(window, cx);
-        let page = *cx.default_global::<Page>();
+        // Only looked at: `default_global` would count as a change, and draw this again for ever.
+        let page = cx.try_global::<Page>().copied().unwrap_or_default();
+        let sidebar = self.sidebar(page, window, cx);
         let content = match page {
             Page::Devices => self.devices.clone().into_any_element(),
             Page::History => scrolled("history", self.history(window, cx), window, cx),
