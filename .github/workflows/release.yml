@@ -80,7 +80,9 @@ jobs:
           ~/.local/bin/para-send --version
           if [ "$RUNNER_OS" = macOS ]; then
             codesign --verify --deep --strict "/Applications/Para Send.app"
-            lipo -archs "/Applications/Para Send.app/Contents/MacOS/para-send-app" ~/.local/bin/para-send
+            for program in "/Applications/Para Send.app/Contents/MacOS/para-send-app" ~/.local/bin/para-send; do
+              lipo "$program" -verify_arch arm64 x86_64
+            done
             open "/Applications/Para Send.app"
             sleep 10
             pgrep -x para-send-app
