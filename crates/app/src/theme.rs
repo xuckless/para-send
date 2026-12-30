@@ -110,6 +110,10 @@ pub fn follow(window: &mut Window, cx: &mut App) -> Option<Subscription> {
         let mut theme = HERE.look.theme_dynamic(appearance, &row, &system);
         if cfg!(target_os = "macos") {
             accent(&mut theme, &system);
+        } else if cfg!(target_os = "linux") {
+            // The look's own are too heavy for a page that is mostly cards, and too faint to read at our small size.
+            theme.colors.accent = theme.colors.foreground.opacity(0.05);
+            theme.colors.muted_foreground = theme.colors.foreground.opacity(0.75);
         }
         skin(&mut theme);
         theme.set(cx);

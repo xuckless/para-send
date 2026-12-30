@@ -6,12 +6,12 @@ use parallax::{
     gpui::{Global, MouseButton, Role},
     icons::icon,
     prelude::*,
-    widgets::{ControlSize, Scaffold, Space, i18n::Language},
+    widgets::{ControlSize, Scaffold, Space, WindowChrome, i18n::Language},
 };
 use rust_i18n::t;
 
 use crate::{
-    devices::{Devices, quiet},
+    devices::{Devices, aside, quiet},
     history::{Record, Way, ago},
     hub::{Errand, Hub},
     settings::SettingsPage,
@@ -19,8 +19,9 @@ use crate::{
     theme::{self, Taste},
 };
 
-pub const SIZE: (f32, f32) = (680., 460.);
-pub const MIN_SIZE: (f32, f32) = (520., 360.);
+/// Linux desktops write larger, so the same things need more room there.
+pub const SIZE: (f32, f32) = if cfg!(target_os = "linux") { (780., 540.) } else { (680., 460.) };
+pub const MIN_SIZE: (f32, f32) = if cfg!(target_os = "linux") { (600., 420.) } else { (520., 360.) };
 const SIDEBAR_WIDTH: f32 = 176.;
 /// The bar over the content.
 const BAR_HEIGHT: f32 = 48.;
@@ -211,7 +212,7 @@ pub fn row(
                 .flex_1()
                 .min_w_0()
                 .child(div().truncate().text_size(theme.text.body.size).child(title))
-                .children(about.map(|about| quiet(about, cx))),
+                .children(about.map(|about| aside(about, cx).line_clamp(2))),
         )
         .children(end)
 }
@@ -234,6 +235,22 @@ impl Render for MainWindow {
             }))
         });
         let theme = cx.theme();
+        let heading = div()
+            .flex_1()
+            .min_w_0()
+            .px(Space::Group.px(window, cx))
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .text_size(theme.text.title.size)
+                    .font_weight(theme.text.title.weight)
+                    .child(t!(title).into_owned()),
+            )
+            .children(clear);
+        // One bar over the page: the window's own where this app draws that, else one of ours under the system's.
+        let (in_frame, in_page) = if draws_frame(window) { (Some(heading), None) } else { (None, Some(heading)) };
         let content = div()
             .on_action(|_: &shell::CloseWindow, window, _| window.remove_window())
             .size_full()
@@ -248,35 +265,38 @@ impl Render for MainWindow {
                     .flex()
                     .flex_col()
                     .bg(theme.colors.background)
-                    .child(
+                    .children(in_page.map(|heading| {
                         div()
                             .id("bar")
                             .flex_none()
                             .h(px(BAR_HEIGHT))
-                            .px(Space::Group.px(window, cx))
                             .flex()
-                            .items_center()
-                            .justify_between()
                             .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
-                            .child(
-                                div()
-                                    .text_size(theme.text.title.size)
-                                    .font_weight(theme.text.title.weight)
-                                    .child(t!(title).into_owned()),
-                            )
-                            .children(clear),
-                    )
+                            .child(heading)
+                    }))
                     .child(div().flex_1().min_h_0().child(content)),
             );
         if cfg!(target_os = "macos") {
             return content.into_any_element();
         }
         // Where the desktop gives a window no frame, as GNOME does, this draws one with the window's buttons.
-        Scaffold::new("frame").fixed().body_margin(px(0.)).child(content).into_any_element()
+        let mut frame = Scaffold::new("frame").fixed().body_margin(px(0.)).child(content);
+        if let Some(heading) = in_frame {
+            // The bar has room at its side already, and the title stands over the page.
+            let room = theme.layout.scaffold.title_bar_padding;
+            frame = frame.title_bar_child(div().w(px(SIDEBAR_WIDTH) - room)).title_bar_child(heading);
+        }
+        frame.into_any_element()
     }
+}
+
+/// Whether the window's bar is drawn here and not by the desktop.
+fn draws_frame(window: &Window) -> bool {
+    WindowChrome::Native.draws_bar(window)
 }
 
 fn scrolled(id: &'static str, content: AnyElement, window: &Window, cx: &App) -> AnyElement {
     let side = Space::Group.px(window, cx);
-    div().id(id).size_full().overflow_y_scroll().px(side).pb(side).child(content).into_any_element()
+    let top = if draws_frame(window) { side } else { px(0.) };
+    div().id(id).size_full().overflow_y_scroll().px(side).pb(side).pt(top).child(content).into_any_element()
 }
