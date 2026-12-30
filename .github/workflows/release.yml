@@ -81,7 +81,7 @@ jobs:
           if [ "$RUNNER_OS" = macOS ]; then
             codesign --verify --deep --strict "/Applications/Para Send.app"
             for program in "/Applications/Para Send.app/Contents/MacOS/para-send-app" ~/.local/bin/para-send; do
-              lipo "$program" -verify_arch arm64 x86_64
+              for arch in arm64 x86_64; do lipo "$program" -verify_arch $arch; done
             done
             open "/Applications/Para Send.app"
             sleep 10
