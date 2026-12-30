@@ -1,12 +1,12 @@
 //! Each OS's own look, in the accent colour the person chose there.
 
 use parallax::{
-    gpui::{self, Global, WindowAppearance, WindowBackgroundAppearance, relative},
+    gpui::{self, FontWeight, Global, WindowAppearance, WindowBackgroundAppearance, relative},
     platform::{SystemColors, behaviour::device_behaviour, observe_system_colors},
     prelude::*,
     widgets::{
-        ButtonPart, ControlSize, Material, MenuPart, SegmentedPart, SelectPart, State, StateStyle, TogglePart,
-        text_field::TextFieldPart,
+        ButtonPart, ControlSize, Material, MenuPart, ScrollbarPart, SegmentedPart, SelectPart, State, StateStyle,
+        TogglePart, text_field::TextFieldPart,
     },
 };
 use parallax_looks::Look;
@@ -116,6 +116,9 @@ pub fn follow(window: &mut Window, cx: &mut App) -> Option<Subscription> {
             theme.colors.muted_foreground = theme.colors.foreground.opacity(0.75);
         }
         skin(&mut theme);
+        if cfg!(target_os = "linux") {
+            compact(&mut theme);
+        }
         theme.set(cx);
     }))
 }
@@ -170,4 +173,62 @@ fn skin(theme: &mut Theme) {
     theme.styles.button = std::mem::take(&mut theme.styles.button)
         .all(|sheet| sheet.part(ButtonPart::Surface, |style| style.rounded(radius.md)))
         .variant(ButtonVariant::Ghost, |sheet| sheet.part_state(ButtonPart::Surface, State::Hovered, raised));
+}
+
+/// GNOME's sizes are cut for whole pages and for fingers. This is a small window used with a pointer, so its words and
+/// controls are as large as on the other systems.
+fn compact(theme: &mut Theme) {
+    let text = &mut theme.text;
+    for style in [
+        &mut text.display,
+        &mut text.title,
+        &mut text.body,
+        &mut text.body_small,
+        &mut text.label_large,
+        &mut text.label,
+        &mut text.label_small,
+        &mut text.caption,
+        &mut text.caption_small,
+    ] {
+        // 14.7 becomes 13, and 12.2 becomes 11.
+        style.size = (style.size * 0.885).round();
+        style.line_height = style.line_height.max(1.4);
+        style.weight = FontWeight(style.weight.0.min(FontWeight::SEMIBOLD.0));
+    }
+    for control in &mut theme.size.controls {
+        control.padding_x = control.padding_x.min(px(12.));
+        control.icon_size = px(14.);
+    }
+    for toggle in &mut theme.size.toggles {
+        (toggle.switch_width, toggle.switch_height, toggle.switch_inset) = (px(36.), px(20.), px(2.));
+    }
+    theme.size.nav.segmented_height = px(26.);
+    theme.size.nav.segmented_inset = px(2.);
+    theme.layout.scaffold.title_bar_height = px(42.);
+    let veil = |strength: f32| theme.colors.foreground.opacity(strength);
+    (theme.colors.secondary, theme.colors.secondary_hover, theme.colors.secondary_active) =
+        (veil(0.07), veil(0.11), veil(0.16));
+    if theme.appearance == Appearance::Dark {
+        // The look's is darker than the sidebar, so the page that is open would be a hole in it.
+        theme.colors.muted = veil(0.09);
+    }
+    theme.styles.button = std::mem::take(&mut theme.styles.button)
+        .all(|sheet| sheet.part(ButtonPart::Label, |style| style.font_weight(FontWeight::MEDIUM)));
+    // The look's own heights, of which a list knows nothing: it is as high as its rows would be at the control's height,
+    // so higher ones overflow it, and it shows a scroll bar.
+    theme.styles.select = std::mem::take(&mut theme.styles.select)
+        .part(SelectPart::Surface, |style| style.p(px(4.)).rounded(theme.radius.lg))
+        .part(SelectPart::Option, |style| style.min_h(px(26.)).rounded(theme.radius.md));
+    theme.styles.menu = std::mem::take(&mut theme.styles.menu)
+        .part(MenuPart::Surface, |style| style.p(px(4.)))
+        .part(MenuPart::Item, |style| style.min_h(px(26.)).h(px(26.)));
+    theme.styles.text_field = std::mem::take(&mut theme.styles.text_field)
+        // At least a button's height, by `skin`. The look's fixed one cuts a field of several lines off after the first.
+        .part(TextFieldPart::Field, |style| style.h_auto().bg(veil(0.05)));
+    theme.styles.segmented =
+        std::mem::take(&mut theme.styles.segmented).part(SegmentedPart::Segment, |style| style.px(px(10.)));
+    // Only its thumb: the look's strip behind that is a white bar in a field.
+    theme.styles.scrollbar = std::mem::take(&mut theme.styles.scrollbar).part(ScrollbarPart::Track, |style| {
+        style.bg(gpui::transparent_black()).border_color(gpui::transparent_black())
+    });
 }

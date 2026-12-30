@@ -18,7 +18,7 @@ use crate::{
     hub::{Adding, Hub, Settings},
     shell,
     theme::{self, Brightness, Colour},
-    window::{group, row, small},
+    window::{GROUP_PADDING, group, row, small},
     words::LANGUAGES,
 };
 
@@ -307,7 +307,7 @@ fn from_home(folder: &Path) -> String {
 
 impl Render for SettingsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (gap, side) = (Space::Tight.px(window, cx), Space::Related.px(window, cx));
+        let gap = Space::Tight.px(window, cx);
         let groups = [
             ("set.receiving", Vec::from(self.receiving(window, cx))),
             ("set.paired", self.paired(window, cx)),
@@ -315,8 +315,8 @@ impl Render for SettingsPage {
             ("set.app", Vec::from(self.app(window, cx))),
         ];
         let groups = groups.into_iter().filter(|(_, rows)| !rows.is_empty()).map(|(title, rows)| {
-            let title = quiet(t!(title).into_owned(), cx).px(side);
-            div().flex().flex_col().gap(gap).child(title).child(group(rows, window, cx))
+            let title = quiet(t!(title).into_owned(), cx).px(px(GROUP_PADDING));
+            div().flex().flex_col().gap(gap).child(title).child(group(rows, cx))
         });
         div()
             .flex()

@@ -8,6 +8,7 @@ use parallax::{
     prelude::*,
     widgets::{ControlSize, Scaffold, Space, WindowChrome, i18n::Language},
 };
+use parallax_style::transition::{Props, TransitionExt as _};
 use rust_i18n::t;
 
 use crate::{
@@ -19,12 +20,17 @@ use crate::{
     theme::{self, Taste},
 };
 
-/// Linux desktops write larger, so the same things need more room there.
-pub const SIZE: (f32, f32) = if cfg!(target_os = "linux") { (780., 540.) } else { (680., 460.) };
-pub const MIN_SIZE: (f32, f32) = if cfg!(target_os = "linux") { (600., 420.) } else { (520., 360.) };
+/// GNOME counts the shadow this draws around the window as part of it, 20 on each side.
+const AROUND: f32 = if cfg!(target_os = "linux") { 40. } else { 0. };
+pub const SIZE: (f32, f32) = (680. + AROUND, 460. + AROUND);
+pub const MIN_SIZE: (f32, f32) = (520. + AROUND, 360. + AROUND);
+/// From the edge of a group to what is in it. Its title stands over that.
+pub const GROUP_PADDING: f32 = 12.;
 const SIDEBAR_WIDTH: f32 = 176.;
 /// The bar over the content.
 const BAR_HEIGHT: f32 = 48.;
+/// The height of a page's name in the sidebar, and what is between two.
+const ROW: (f32, f32) = (28., 2.);
 /// Over the sidebar: on a Mac the window's own buttons are there, elsewhere they have a bar to themselves.
 const SIDEBAR_TOP: f32 = if cfg!(target_os = "macos") { BAR_HEIGHT } else { 10. };
 
@@ -77,13 +83,15 @@ impl MainWindow {
     fn sidebar(&self, here: Page, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let (colors, radius) = (theme.colors, theme.radius);
+        let side = Space::Related.px(window, cx);
         let is_asked = !self.hub.read(cx).asks.is_empty();
         div()
             .id("sidebar")
+            .relative()
             .flex_none()
             .w(px(SIDEBAR_WIDTH))
             .h_full()
-            .px(Space::Related.px(window, cx))
+            .px(side)
             .flex()
             .flex_col()
             .bg(theme.material.sidebar.fill())
@@ -96,13 +104,28 @@ impl MainWindow {
                     .h(px(SIDEBAR_TOP))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
             )
+            .child(
+                // Behind the page that is open, and glides there.
+                div()
+                    .id("here")
+                    .absolute()
+                    .left(side)
+                    .right(side)
+                    .top(px(SIDEBAR_TOP
+                        + (ROW.0 + ROW.1) * PAGES.iter().position(|(page, ..)| *page == here).unwrap_or(0) as f32))
+                    .h(px(ROW.0))
+                    .rounded(radius.md)
+                    .bg(colors.muted)
+                    .transition(Props::INSET, theme.motion.indicator.clone()),
+            )
             .children(PAGES.map(|(page, name, sign)| {
                 let is_here = page == here;
                 div()
                     .id(name)
-                    .h(px(28.))
+                    .relative()
+                    .h(px(ROW.0))
                     .px(Space::Tight.px(window, cx))
-                    .mb(px(2.))
+                    .mb(px(ROW.1))
                     .flex()
                     .items_center()
                     .gap(Space::Tight.px(window, cx))
@@ -112,7 +135,6 @@ impl MainWindow {
                     .aria_label(t!(name))
                     .aria_selected(is_here)
                     .tab_index(0)
-                    .when(is_here, |row| row.bg(colors.muted))
                     .focus_visible(move |style| style.border_1().border_color(colors.ring))
                     .on_click(move |_, _, cx| cx.set_global(page))
                     .child(icon(sign).size(px(15.)).color(if is_here {
@@ -168,7 +190,7 @@ impl MainWindow {
             let end = div().flex().gap(Space::Tight.px(window, cx)).children(again).children(show);
             row(Some(sign), title.clone(), Some(whom.into_owned()), Some(end.into_any_element()), window, cx)
         });
-        group(rows, window, cx).into_any_element()
+        group(rows, cx).into_any_element()
     }
 }
 
@@ -181,10 +203,10 @@ pub fn small(id: impl Into<ElementId>, label: &str) -> Button {
 }
 
 /// Rows on one rounded surface, a hairline between them.
-pub fn group(rows: impl IntoIterator<Item = Div>, window: &Window, cx: &App) -> Div {
+pub fn group(rows: impl IntoIterator<Item = Div>, cx: &App) -> Div {
     let theme = cx.theme();
     let line = theme.colors.border;
-    div().flex_none().px(Space::Related.px(window, cx)).rounded(theme.radius.lg).bg(theme.colors.accent).children(
+    div().flex_none().px(px(GROUP_PADDING)).rounded(theme.radius.lg).bg(theme.colors.accent).children(
         rows.into_iter()
             .enumerate()
             .map(move |(index, row)| if index == 0 { row } else { row.border_t_1().border_color(line) }),
@@ -274,7 +296,16 @@ impl Render for MainWindow {
                             .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
                             .child(heading)
                     }))
-                    .child(div().flex_1().min_h_0().child(content)),
+                    .child(
+                        div()
+                            // Another page is another element, and comes up once.
+                            .id(title)
+                            .flex_1()
+                            .min_h_0()
+                            .child(content)
+                            .transition(Props::OPACITY, theme.motion.open.clone())
+                            .starting_style(|style| style.opacity(0.)),
+                    ),
             );
         if cfg!(target_os = "macos") {
             return content.into_any_element();

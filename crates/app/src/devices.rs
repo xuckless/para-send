@@ -31,6 +31,8 @@ actions!(
 const DEVICE: (f32, f32) = (140., 142.);
 /// Every state of the place under the devices fits in this, so nothing moves when it changes.
 const DESK: (f32, f32) = (280., 112.);
+/// What fits on it over the buttons, of a text that is being written.
+const LINES: usize = if cfg!(target_os = "linux") { 3 } else { 2 };
 
 pub fn bind_keys(cx: &mut App) {
     let paste = if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" };
@@ -103,7 +105,7 @@ impl Devices {
         focus.focus(window, cx);
         Self {
             hand: Hand::Empty,
-            text: cx.new(|cx| TextField::new("text", cx).label(t!("desk.write")).multi_line(2, Some(2), None)),
+            text: cx.new(|cx| TextField::new("text", cx).label(t!("desk.write")).multi_line(LINES, Some(LINES), None)),
             focus,
             scroll: ScrollHandle::new(),
             _hub: cx.observe(&hub, |_, _, cx| cx.notify()),
@@ -320,7 +322,10 @@ impl Devices {
                     .on_click(cx.listener(move |this, _, _, cx| this.take_up(offer, on_offer.clone(), cx)))
                     .child(label.into_owned())
             }))
-            .transition(Props::COLORS, cx.theme().motion.hover.clone())
+            .when(there, |card| card.opacity(1.))
+            .transition(Props::COLORS | Props::OPACITY, cx.theme().motion.hover.clone())
+            // It comes up as it is found, once.
+            .starting_style(|style| style.opacity(0.))
             .into_any_element()
     }
 
@@ -433,9 +438,15 @@ impl Devices {
                     .child(div().text_size(theme.text.body.size).line_height(relative(1.3)).line_clamp(4).child(why))
             }
             (None, Hand::Empty) => desk
-                .justify_between()
                 .child(div().flex().gap(Space::Tight.px(window, cx)).children(WAYS.map(|way| self.way(way, cx))))
-                .child(quiet(t!("desk.drop").into_owned(), cx).text_center()),
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(quiet(t!("desk.drop").into_owned(), cx)),
+                ),
         }
     }
 
@@ -465,6 +476,7 @@ impl Devices {
             .on_click(cx.listener(move |this, _, window, cx| this.begin(way, window, cx)))
             .child(icon(sign).size(px(18.)).color(colors.primary))
             .child(div().text_size(theme.text.body_small.size).child(t!(name).into_owned()))
+            .transition(Props::COLORS, theme.motion.hover.clone())
     }
 
     /// Puts down what is in hand.
@@ -614,7 +626,8 @@ impl Render for Devices {
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     .p(Space::Related.px(window, cx))
-                    .child(devices),
+                    // In the middle while there is room, and from the top when there are more than fit.
+                    .child(div().min_h_full().flex().flex_col().justify_center().child(devices)),
             )
             .child(desk)
     }

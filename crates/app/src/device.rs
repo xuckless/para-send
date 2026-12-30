@@ -21,6 +21,8 @@ const LAPTOP: Shape = Shape { screen: (72., 47.), below: &[(92., 5.)] };
 const PHONE: Shape = Shape { screen: (31., 56.), below: &[] };
 const TABLET: Shape = Shape { screen: (44., 56.), below: &[] };
 const DESKTOP: Shape = Shape { screen: (80., 47.), below: &[(12., 6.), (32., 3.)] };
+/// The tallest of them. All stand on one line, and so do the names under them.
+const HEIGHT: f32 = 56.;
 /// Between the edge of the screen and what fills it.
 const BEZEL: f32 = 3.;
 
@@ -92,11 +94,14 @@ pub fn draw(form: Form, job: Option<&Job>, cx: &App) -> impl IntoElement {
         }
     });
     div()
+        .h(px(HEIGHT))
         .flex()
         .flex_col()
         .items_center()
+        .justify_end()
         .child(
             div()
+                .flex_none()
                 .w(px(*width))
                 .h(px(*height))
                 .rounded(radius.md)
@@ -118,7 +123,7 @@ pub fn draw(form: Form, job: Option<&Job>, cx: &App) -> impl IntoElement {
                 ),
         )
         .children(below.iter().enumerate().map(move |(index, (width, height))| {
-            let part = div().w(px(*width)).h(px(*height)).bg(colors.muted_foreground);
+            let part = div().flex_none().w(px(*width)).h(px(*height)).bg(colors.muted_foreground);
             if index + 1 == below.len() { part.rounded_b(radius.sm) } else { part }
         }))
 }
