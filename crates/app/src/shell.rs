@@ -7,8 +7,8 @@ use para_send_core::bytes;
 use parallax::{
     AppAction, OpenedBy,
     gpui::{
-        self, ActivationPolicy, AnyWindowHandle, AppContext as _, Bounds, Global, Menu, Point, QuitMode,
-        TitlebarOptions, WindowBounds, WindowKind, point,
+        self, AnyWindowHandle, AppContext as _, Bounds, Global, Menu, Point, QuitMode, TitlebarOptions, WindowBounds,
+        WindowKind, point,
     },
     icons::icon,
     prelude::*,
@@ -93,7 +93,7 @@ pub fn launch(cx: &mut App) {
 
 fn start(only_copy: Option<SingleInstance>, cx: &mut App) {
     cx.set_app_identity(APP_ID, NAME);
-    cx.set_activation_policy(ActivationPolicy::Accessory);
+    show_in_dock(false, cx);
     cx.set_quit_mode(QuitMode::Explicit);
     parallax::widgets::init(cx);
     popover::bind_keys(cx);
@@ -125,7 +125,7 @@ fn start(only_copy: Option<SingleInstance>, cx: &mut App) {
             }
             hub.update(cx, |hub, cx| hub.forget_finished(cx));
             cx.set_global(Page::default());
-            cx.set_activation_policy(ActivationPolicy::Accessory);
+            show_in_dock(false, cx);
         }
     })
     .detach();
@@ -316,6 +316,13 @@ fn open_popover(cx: &mut App) {
     .detach();
 }
 
+/// Only a Mac has apps that run without a place among the open ones; elsewhere the windows are what is listed.
+#[cfg_attr(not(target_os = "macos"), expect(unused_variables, reason = "nothing to do there"))]
+fn show_in_dock(shown: bool, cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    cx.set_activation_policy(if shown { gpui::ActivationPolicy::Regular } else { gpui::ActivationPolicy::Accessory });
+}
+
 pub fn open_page(page: Page, cx: &mut App) {
     close_popover(cx);
     cx.set_global(page);
@@ -335,7 +342,7 @@ fn open_window(cx: &mut App) {
     }
     let hub = shell.hub.clone();
     cx.global_mut::<Shell>().main = Showing::Opening;
-    cx.set_activation_policy(ActivationPolicy::Regular);
+    show_in_dock(true, cx);
     let of = |(width, height): (f32, f32)| size(px(width), px(height));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, of(window::SIZE), cx))),
