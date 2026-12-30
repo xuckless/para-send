@@ -47,11 +47,11 @@ release build. The owner has seen 40 to 50 MB for a Parallax app on this Mac, wh
 Engine, measured 2026-12-23 on the owner's Mac, two processes over loopback: the receiver took 1.9 MB when idle, 2.7 MB
 at most during a 2 GB file at 753 MB/s, 3.4 MB after 110 transfers, and 0.01 s of CPU in 15 s idle.
 
-App, measured 2026-12-23 on the same Mac, release build: 15 MB before the popover is first opened, 28 to 37 MB with it
-open, 27 to 29 MB with it closed again, 42 MB with the window open. 45 transfers with the popover closed (1.5 GB, 4,500
-small files) leave it at the 15 MB it started with; 90 in all, half with it open, at 27 to 29. Receiving 8 files of
-629 MB costs the UI thread 1.9 % of a core, and at rest it does nothing at all, open or closed. `leaks` finds one array
-of 272 bytes.
+App, measured on the same Mac, release build, 2026-12-29 with Parallax 0.11.2: 15 MB before the popover is first opened
+and still after 40 transfers, 34 to 37 MB with it open, 27 MB with it closed again and after 100 transfers (3.2 GB, 10,000
+small files). Measured 2026-12-23 with 0.10: 42 MB with the window open. Receiving 8 files of
+629 MB costs the UI thread 1.9 % of a core, and at rest it does nothing at all, open or closed. `leaks` finds 272
+bytes.
 
 One buffer serves a whole transfer. One for each file left 8 MB of holes behind in the allocator.
 
@@ -62,6 +62,7 @@ One buffer serves a whole transfer. One for each file left 8 MB of holes behind 
 | `crates/core` (`para-send-core`) | identity, discovery, pairing, trust, transfers | here |
 | `crates/cli` (`para-send`) | the command line | here |
 | `crates/app` | the Parallax app: tray, popover, window | here; run on macOS only |
+| `crates/icons` | draws every icon file from the SVGs in `crates/app/assets`: `cargo run -p para-send-icons` | here |
 | `crates/localsend` | talking to LocalSend devices | M5 |
 
 Dependencies point one way: `cli`, `app` and `localsend` depend on `core`; `core` depends on none of them and knows no UI.
@@ -113,6 +114,9 @@ out of its folder is refused; one this OS can't write is changed (`Rules`, one r
 | Paired | ask | accept |
 | Stranger | ask | ask |
 
+The person can change the second column (`Accepts`): ask about everyone, or take files from everyone. Text from a stranger
+is always asked about, as the clipboard is what gets pasted next.
+
 A stranger can ask one question at a time, and after two times "no" has to be quiet for a minute (`limits.rs`, by
 address, as anyone can make a new device id for every try). That also bounds the connections one address may hold.
 
@@ -134,8 +138,14 @@ are one object. No radar, no floating bubbles, no list of rows with a progress b
   while it is open. Starting the app again opens it.
 - **It looks like the OS it is on:** `theme.rs` picks a look for each, with the person's accent colour, and `skin` cuts
   the widgets to ours. Restyle a widget there, never where it is used. The accent is for the one thing to press.
+- **Words are in `locales/`,** one file per language, read with `t!`; the engine's errors get theirs in `words.rs`. A test
+  holds every language to the same phrases.
+- **What was said is not kept:** history has "Text" for a text that was sent, never its words.
+- **Views raise actions, the shell acts.** Notifications link only through `cargo parallax`, so a view that calls the shell
+  breaks `cargo test` on a Mac.
+- **Letters need room:** a widget label with less than 1.4 of line height cuts the feet off g and y. Set it in `skin`.
 - **Everything works by keyboard and screen reader,** and with reduced motion.
-- Use Parallax by its skill (`https://parallaxrs.dev/skill.md`): depend on `parallax` 0.10 and its plugins only, build
+- Use Parallax by its skill (`https://parallaxrs.dev/skill.md`): depend on `parallax` 0.11 and its plugins only, build
   with `cargo parallax`, take every colour and size from the theme.
 
 ### What each OS allows

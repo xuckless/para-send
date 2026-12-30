@@ -27,19 +27,22 @@ The app:
 
 - [x] App shell: tray, one instance, no Dock icon, engine events in, no window needed
 - [x] The device object: idle, waiting, filling, done, failed
-- [ ] Look at it hovered, dragged over and gone
+- [ ] Look at it dragged over and gone (hovered: done)
 - [x] Drop on a device; paste, then pick a device; pick files. Tested through the real view and engine (`flows.rs`)
 - [ ] The same by hand, dragging from Finder
 - [x] Answer requests and pairing codes in the popover, which never changes size
-- [ ] A system notification when it is closed: written; macOS refused it to the ad hoc signed test build
+- [ ] System notifications, with Accept, Decline and Show on them: written; macOS refused them to the ad hoc signed test
+      build, and then the popover opens instead
 - [x] Global shortcut opens the popover
 - [ ] Start at login: written, not tried
 - [ ] The popover stays open while you go and fetch files
 - [x] Measure every budget in AGENTS.md on macOS
 - [ ] Parallax: `Tray` says where its icon is without a click (its repo). Until then the shortcut opens the popover in the
       corner of the screen, unless the icon has been clicked before
-- [ ] When `parallax-animated-svg` is released (in Parallax main only, 2026-12-23): the check draws itself as something
-      lands, the warning as it fails. Once, never looping; not for the fill, which shows real bytes
+- [x] The check draws itself as something lands, the warning as it fails: once, never looping
+- [x] What LocalSend has: files, folder, text and paste as buttons, several devices one after another, look again, own
+      name, who is accepted from, history on or off, light and dark, colour, language, keep running or not
+- [ ] Have someone who speaks them read the Spanish, French, German and Portuguese
 - [ ] Parallax: files dragged over the macOS tray icon as a `TrayEvent` (its repo, its rules)
 - [ ] Windows and Linux: run it there; does the shortcut open the popover in the middle of a drag?
 
@@ -51,18 +54,18 @@ The app:
 - [x] Clear out abandoned partial transfers after a week
 - [x] Unpair
 - [x] Add a device by address and remember it (VPN)
-- [ ] CI on macOS, Windows and Linux: written, runs once pushed (the Windows name rules in `entries.rs` have never been compiled there)
+- [ ] CI green on macOS, Windows and Linux
 - [x] Try a device's addresses together instead of one after another
 - [ ] IPv6
 
 ## M4: the window
 
 - [x] Devices, history (show in folder), paired devices, settings
-- [ ] History: open, send again
+- [x] History: show, send again
 - [x] The first start opens the window
 - [x] Light and dark; keyboard only
 - [ ] VoiceOver by ear
-- [ ] Icon and brand
+- [x] Icons: app, menu bar, tray, Windows, Linux
 
 ## M5: everyone else
 

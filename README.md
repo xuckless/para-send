@@ -1,3 +1,5 @@
+<img src="crates/app/assets/icon.png" width="96" alt="">
+
 # Para Send
 
 Send files, text and links between your own computers, over your own network. No account, no server, nothing in the
@@ -6,30 +8,53 @@ cloud. Written in Rust, drawn with [Parallax](https://github.com/xuckless/parall
 It lives in the menu bar or the tray. Click it, drop a file on the computer you want, and that computer fills up as the
 file arrives.
 
+![The popover: two computers nearby, a question, and a file that has arrived](docs/popover.png)
+
 - **Light.** 15 to 30 MB at rest, and it draws nothing until something happens.
 - **Pair once.** Compare six digits on both screens; after that, your computers accept from each other without asking.
-  Strangers always have to ask.
+  Strangers have to ask, unless you say otherwise.
 - **Careful.** Encrypted on the way, every file verified, nothing overwritten, and a transfer that was cut off carries on
   where it stopped.
-- **Not only files.** Copy text or a link, press <kbd>⌘V</kbd> or <kbd>Ctrl</kbd>+<kbd>V</kbd>, pick a computer, and it
-  is on that computer's clipboard.
+- **Not only files.** Write or paste text, a link or a picture, and pick a computer. Text goes to its clipboard.
+- **Yours.** Light or dark, your colour, your name for the computer, in English, Spanish, French, German or Portuguese.
 - **Over a VPN too.** Add a computer by its address in Settings.
 
 Open it from anywhere with <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>S</kbd> (<kbd>⌃⌥S</kbd> on a Mac).
 
 ## State
 
-Built and measured on macOS. The Windows and Linux builds have not been run yet, and there is no installer.
+Built, used and measured on macOS. The Windows and Linux versions have never been run by anyone: expect rough edges.
+There is no installer yet, and it does not talk to LocalSend.
 
 ## Build
 
-You need the Rust version in [rust-toolchain.toml](rust-toolchain.toml), and for the app
-`cargo install cargo-parallax`.
+You need Rust; [rust-toolchain.toml](rust-toolchain.toml) picks the version.
+
+**macOS**
 
 ```sh
-cd crates/app && cargo parallax build macos --release   # the app
-cargo install --path crates/cli                         # the command line
+cargo install cargo-parallax
+cd crates/app && cargo parallax build macos --release
 ```
+
+**Linux.** This builds the app and the command line and puts both in `~/.local`, with an entry in the app menu:
+
+```sh
+# Debian and Ubuntu; other systems have the same libraries under other names
+sudo apt install build-essential cmake pkg-config libfontconfig-dev libfreetype-dev libwayland-dev \
+  libx11-xcb-dev libxkbcommon-x11-dev libdbus-1-dev
+./crates/app/install-linux.sh
+```
+
+GNOME shows tray icons only with the AppIndicator extension. Without one, open Para Send from the app menu.
+
+**Windows**
+
+```sh
+cargo build --release -p para-send-app
+```
+
+**Only the command line**, anywhere: `cargo install --path crates/cli`
 
 ## Command line
 
