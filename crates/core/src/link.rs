@@ -1,8 +1,9 @@
 //! One encrypted connection to one device, whose id is proven before anything else is said.
 
 use std::{
-    io::{self, Read, Write},
+    io::{self, IoSlice, Read, Write},
     net::{IpAddr, Shutdown, SocketAddr, TcpStream, ToSocketAddrs as _},
+    ops::Deref,
     sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
     thread,
     time::Duration,
@@ -85,6 +86,40 @@ impl Target {
     }
 }
 
+/// A connection used from several places at once. It is shared, not copied with `try_clone`: Windows can take a copy made
+/// right after connecting for one that isn't connected, and then refuses to end it.
+#[derive(Clone, Debug)]
+pub struct Wire(Arc<TcpStream>);
+
+impl Deref for Wire {
+    type Target = TcpStream;
+
+    fn deref(&self) -> &TcpStream {
+        &self.0
+    }
+}
+
+impl Read for Wire {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        (&*self.0).read(buffer)
+    }
+}
+
+impl Write for Wire {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        (&*self.0).write(bytes)
+    }
+
+    /// What TLS sends with: many records in one go.
+    fn write_vectored(&mut self, bytes: &[IoSlice]) -> io::Result<usize> {
+        (&*self.0).write_vectored(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        (&*self.0).flush()
+    }
+}
+
 /// Ends one request from another thread, whatever it is waiting for.
 #[derive(Clone, Debug, Default)]
 pub struct Stop(Arc<Mutex<Stopping>>);
@@ -93,7 +128,7 @@ pub struct Stop(Arc<Mutex<Stopping>>);
 enum Stopping {
     #[default]
     NotConnected,
-    Connected(TcpStream),
+    Connected(Wire),
     Stopped,
 }
 
@@ -106,12 +141,12 @@ impl Stop {
         }
     }
 
-    fn watch(&self, tcp: &TcpStream) -> Result<(), Error> {
+    fn watch(&self, tcp: &Wire) -> Result<(), Error> {
         let mut state = self.state();
         if matches!(*state, Stopping::Stopped) {
             return Err(Error::Stopped);
         }
-        *state = Stopping::Connected(tcp.try_clone()?);
+        *state = Stopping::Connected(tcp.clone());
         Ok(())
     }
 
@@ -148,7 +183,7 @@ impl<T: Read + Write + Send> Stream for T {}
 pub(crate) struct Link {
     pub stream: Box<dyn Stream>,
     pub peer: Peer,
-    pub tcp: TcpStream,
+    pub tcp: Wire,
 }
 
 impl Link {
@@ -164,7 +199,7 @@ impl Link {
         let mut refused = None;
         for answer in answers {
             let tcp = match answer {
-                Ok(tcp) => tcp,
+                Ok(tcp) => Wire(Arc::new(tcp)),
                 Err(error) => {
                     unreachable = error;
                     continue;
@@ -180,7 +215,7 @@ impl Link {
         Err(refused.unwrap_or(Error::Unreachable(unreachable)))
     }
 
-    fn greet_as_caller(me: &Identity, mut tcp: TcpStream, expected: Option<DeviceId>) -> Result<Self, Error> {
+    fn greet_as_caller(me: &Identity, mut tcp: Wire, expected: Option<DeviceId>) -> Result<Self, Error> {
         prepare(&tcp)?;
         let any = Arc::new(AnyDevice(rustls::crypto::aws_lc_rs::default_provider().into()));
         let mut config = ClientConfig::builder_with_provider(any.0.clone())
@@ -200,11 +235,12 @@ impl Link {
         if let Some(expected) = expected.filter(|expected| *expected != id) {
             return Err(Error::WrongDevice { expected, found: id });
         }
-        let same = tcp.try_clone()?;
+        let same = tcp.clone();
         Self::hello(me, Box::new(StreamOwned::new(tls, tcp)), id, same)
     }
 
-    pub fn accept(me: &Identity, mut tcp: TcpStream, stop: &Stop) -> Result<Self, Error> {
+    pub fn accept(me: &Identity, tcp: TcpStream, stop: &Stop) -> Result<Self, Error> {
+        let mut tcp = Wire(Arc::new(tcp));
         stop.watch(&tcp)?;
         prepare(&tcp)?;
         let any = Arc::new(AnyDevice(rustls::crypto::aws_lc_rs::default_provider().into()));
@@ -219,11 +255,11 @@ impl Link {
             tls.complete_io(&mut tcp)?;
         }
         let id = proven_id(tls.peer_certificates())?;
-        let same = tcp.try_clone()?;
+        let same = tcp.clone();
         Self::hello(me, Box::new(StreamOwned::new(tls, tcp)), id, same)
     }
 
-    fn hello(me: &Identity, mut stream: Box<dyn Stream>, id: DeviceId, tcp: TcpStream) -> Result<Self, Error> {
+    fn hello(me: &Identity, mut stream: Box<dyn Stream>, id: DeviceId, tcp: Wire) -> Result<Self, Error> {
         let form = Form::of_this_computer().word().to_owned();
         write_message(&mut stream, &Hello { name: me.name(), os: std::env::consts::OS.to_owned(), form })?;
         let hello: Hello = read_message(&mut stream)?;
