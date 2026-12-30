@@ -9,9 +9,13 @@ mod flows;
 mod history;
 mod hub;
 mod popover;
+mod settings;
 mod shell;
 mod theme;
 mod window;
+mod words;
+
+rust_i18n::i18n!("locales", fallback = "en");
 
 fn main() -> Result<(), parallax::Error> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();

@@ -1,6 +1,7 @@
 //! The small window at the tray icon: the devices, and a way to everything else.
 
 use parallax::{prelude::*, widgets::Space};
+use rust_i18n::t;
 
 use crate::{
     devices::{Devices, quiet},
@@ -25,20 +26,23 @@ pub struct Popover {
 
 impl Popover {
     pub fn new(hub: Entity<Hub>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // First: what is made next already asks for it.
+        let theme = theme::follow(window, cx);
         let devices = cx.new(|cx| Devices::new(hub.clone(), window, cx));
-        Self { hub, devices, _theme: theme::follow(window, cx) }
+        Self { hub, devices, _theme: theme }
     }
 }
 
 impl Render for Popover {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let name = self.hub.read(cx).my_name().to_owned();
+        let name = self.hub.read(cx).my_name();
         let menu = shell::menu(cx);
         let theme = cx.theme();
         let colors = theme.colors;
         div()
             .key_context("Popover")
             .on_action(cx.listener(|_, _: &Dismiss, _, cx| shell::close_popover(cx)))
+            .on_action(|_: &shell::CloseWindow, _, cx| shell::close_popover(cx))
             .size_full()
             .flex()
             .flex_col()
@@ -59,7 +63,7 @@ impl Render for Popover {
                     .pb(Space::Tight.px(window, cx))
                     .flex()
                     .items_center()
-                    .child(quiet(format!("Visible as {name}"), cx).flex_1().min_w_0())
+                    .child(quiet(t!("visible_as", name = name).into_owned(), cx).flex_1().min_w_0())
                     .child(menu),
             )
     }

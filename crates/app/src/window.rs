@@ -1,77 +1,83 @@
 //! The main window: the devices with more room, what came and went, and the few things there are to set.
 
-use std::{path::Path, time::SystemTime};
+use std::time::SystemTime;
 
-use para_send_core::DeviceId;
 use parallax::{
-    gpui::{MouseButton, PathPromptOptions, Role},
+    gpui::{Global, MouseButton, Role},
     icons::icon,
     prelude::*,
-    widgets::{
-        ControlSize, Space,
-        text_field::{TextField, TextFieldEvent},
-    },
+    widgets::{ControlSize, Scaffold, Space, i18n::Language},
 };
+use rust_i18n::t;
 
 use crate::{
-    devices::{Devices, quiet, sentence},
+    devices::{Devices, quiet},
     history::{Record, Way, ago},
-    hub::{Adding, Hub},
-    shell, theme,
+    hub::{Errand, Hub},
+    settings::SettingsPage,
+    shell,
+    theme::{self, Taste},
 };
 
 pub const SIZE: (f32, f32) = (680., 460.);
 pub const MIN_SIZE: (f32, f32) = (520., 360.);
 const SIDEBAR_WIDTH: f32 = 176.;
-/// The bar over the content, and what the window's own buttons need over the sidebar.
+/// The bar over the content.
 const BAR_HEIGHT: f32 = 48.;
+/// Over the sidebar: on a Mac the window's own buttons are there, elsewhere they have a bar to themselves.
+const SIDEBAR_TOP: f32 = if cfg!(target_os = "macos") { BAR_HEIGHT } else { 10. };
 
-#[derive(Clone, Copy, PartialEq)]
-enum Page {
+/// What the window shows. There is one window, so one of these, set from anywhere.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum Page {
+    #[default]
     Devices,
     History,
     Settings,
 }
 
+impl Global for Page {}
+
 const PAGES: [(Page, &str, &str); 3] = [
-    (Page::Devices, "Devices", "laptop"),
-    (Page::History, "History", "clock"),
-    (Page::Settings, "Settings", "settings"),
+    (Page::Devices, "devices", "laptop"),
+    (Page::History, "history", "clock"),
+    (Page::Settings, "settings", "settings"),
 ];
 
 pub struct MainWindow {
     hub: Entity<Hub>,
     devices: Entity<Devices>,
-    page: Page,
-    address: Entity<TextField>,
+    settings: Entity<SettingsPage>,
     _theme: Option<Subscription>,
-    _hub: Subscription,
+    _watched: [Subscription; 4],
 }
 
 impl MainWindow {
     pub fn new(hub: Entity<Hub>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let address = cx.new(|cx| {
-            TextField::new("address", cx).label("Address of a computer").placeholder("10.0.0.5 or studio.example")
-        });
-        cx.subscribe_in(&address, window, |this, _, event: &TextFieldEvent, window, cx| {
-            if matches!(event, TextFieldEvent::Submit) {
-                this.add(window, cx);
-            }
-        })
-        .detach();
+        // First: what is made next already asks for it.
+        let theme = theme::follow(window, cx);
         Self {
             devices: cx.new(|cx| Devices::new(hub.clone(), window, cx)),
-            page: Page::Devices,
-            address,
-            _theme: theme::follow(window, cx),
-            _hub: cx.observe(&hub, |_, _, cx| cx.notify()),
+            settings: cx.new(|cx| SettingsPage::new(hub.clone(), window, cx)),
+            _theme: theme,
+            _watched: [
+                cx.observe(&hub, |_, _, cx| cx.notify()),
+                cx.observe_global::<Page>(|_, cx| cx.notify()),
+                cx.observe_global_in::<Taste>(window, |this, window, cx| this._theme = theme::follow(window, cx)),
+                // Its fields hold words of their own.
+                cx.observe_global_in::<Language>(window, |this, window, cx| {
+                    this.settings = cx.new(|cx| SettingsPage::new(this.hub.clone(), window, cx));
+                }),
+            ],
             hub,
         }
     }
 
-    fn sidebar(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let here = *cx.default_global::<Page>();
         let theme = cx.theme();
         let (colors, radius) = (theme.colors, theme.radius);
+        let is_asked = !self.hub.read(cx).asks.is_empty();
         div()
             .id("sidebar")
             .flex_none()
@@ -87,11 +93,11 @@ impl MainWindow {
             .child(
                 div()
                     .id("sidebar-bar")
-                    .h(px(BAR_HEIGHT))
+                    .h(px(SIDEBAR_TOP))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
             )
             .children(PAGES.map(|(page, name, sign)| {
-                let is_here = page == self.page;
+                let is_here = page == here;
                 div()
                     .id(name)
                     .h(px(28.))
@@ -103,45 +109,47 @@ impl MainWindow {
                     .rounded(radius.md)
                     .text_size(theme.text.body.size)
                     .role(Role::Tab)
-                    .aria_label(name)
+                    .aria_label(t!(name))
                     .aria_selected(is_here)
                     .tab_index(0)
                     .when(is_here, |row| row.bg(colors.muted))
                     .focus_visible(move |style| style.border_1().border_color(colors.ring))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.page = page;
-                        cx.notify();
-                    }))
+                    .on_click(move |_, _, cx| cx.set_global(page))
                     .child(icon(sign).size(px(15.)).color(if is_here {
                         colors.primary
                     } else {
                         colors.muted_foreground
                     }))
-                    .child(name)
+                    .child(t!(name).into_owned())
+                    // Someone waits for an answer, over there.
+                    .when(page == Page::Devices && !is_here && is_asked, |row| {
+                        row.child(div().ml_auto().size(px(8.)).rounded_full().bg(colors.primary))
+                    })
             }))
     }
 
     fn history(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
-        let history = &self.hub.read(cx).history;
+        let hub = self.hub.read(cx);
+        let history = &hub.history;
         if history.is_empty() {
             return div()
                 .size_full()
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(quiet("What you send and receive will be listed here", cx))
+                .child(quiet(t!("history.none").into_owned(), cx))
                 .into_any_element();
         }
         let rows = history.iter().enumerate().map(|(index, record)| {
-            let Record { at, device, title, way, items } = record;
+            let Record { at, device, id, title, way, items } = record;
             // A clock set back makes it the future; that's now too.
             let when = ago(SystemTime::now().duration_since(*at).unwrap_or_default());
             let (sign, whom) = match way {
-                Way::Sent => ("arrow-up", format!("To {device}, {when}")),
-                Way::Received => ("arrow-down", format!("From {device}, {when}")),
+                Way::Sent => ("arrow-up", t!("history.to", device = device, when = when)),
+                Way::Received => ("arrow-down", t!("history.from", device = device, when = when)),
             };
             let show = items.first().cloned().map(|item| {
-                small(("show", index), "Show")
+                small(("show", index), "card.show")
                     .on_click(move |_: &ClickEvent, _, cx| {
                         // Moved or deleted since: where it was is the next best thing.
                         let there = item.ancestors().find(|place| place.exists());
@@ -149,157 +157,31 @@ impl MainWindow {
                     })
                     .into_any_element()
             });
-            row(Some(sign), title.clone(), Some(whom), show, window, cx)
+            let there = hub.near.iter().find(|device| Some(device.id) == *id).cloned();
+            let again = there.filter(|_| *way == Way::Sent && !items.is_empty()).map(|device| {
+                let items = items.clone();
+                small(("again", index), "history.again").on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    cx.set_global(Page::Devices);
+                    this.hub.update(cx, |hub, cx| hub.run(Errand::Files(items.clone()), device.clone(), cx));
+                }))
+            });
+            let end = div().flex().gap(Space::Tight.px(window, cx)).children(again).children(show);
+            row(Some(sign), title.clone(), Some(whom.into_owned()), Some(end.into_any_element()), window, cx)
         });
         group(rows, window, cx).into_any_element()
     }
-
-    fn settings(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
-        let hub = self.hub.read(cx);
-        let folder = hub.folder().map(|folder| from_home(&folder));
-        let at_login = shell::starts_at_login(cx);
-        let general = [
-            row(
-                None,
-                "Name".to_owned(),
-                Some("What others see. It is this computer's own name.".to_owned()),
-                Some(quiet(hub.my_name().to_owned(), cx).into_any_element()),
-                window,
-                cx,
-            ),
-            row(
-                None,
-                "Save to".to_owned(),
-                folder,
-                Some(
-                    small("folder", "Change…")
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.choose_folder(cx)))
-                        .into_any_element(),
-                ),
-                window,
-                cx,
-            ),
-            row(
-                None,
-                "Open from anywhere".to_owned(),
-                None,
-                Some(quiet(shell::SHORTCUT_SHOWN, cx).into_any_element()),
-                window,
-                cx,
-            ),
-            row(
-                None,
-                "Start at login".to_owned(),
-                None,
-                Some(
-                    Switch::new("at-login")
-                        .accessibility_label("Start at login")
-                        .checked(at_login)
-                        .on_change(|on, _, window, cx| shell::start_at_login(on, window, cx))
-                        .into_any_element(),
-                ),
-                window,
-                cx,
-            ),
-        ];
-        let paired: Vec<_> = hub
-            .paired
-            .iter()
-            .enumerate()
-            .map(|(index, (id, name))| {
-                let there = hub.near.iter().any(|device| device.id == *id);
-                let id = *id;
-                let forget = small(("forget", index), "Forget")
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.forget(id, cx)));
-                let state = if there { "Nearby" } else { "Not here now" };
-                row(None, name.clone(), Some(state.to_owned()), Some(forget.into_any_element()), window, cx)
-            })
-            .collect();
-        let looking = match &hub.adding {
-            Adding::Idle => None,
-            Adding::Looking => Some("Looking…".to_owned()),
-            Adding::Failed(why) => Some(sentence(why)),
-        };
-        let add = small("add", "Add").on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.add(window, cx)));
-        let field = div()
-            .py(Space::Tight.px(window, cx))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(Space::Tight.px(window, cx))
-                    .child(div().flex_1().child(self.address.clone()))
-                    .child(add),
-            )
-            .children(looking.map(|words| quiet(words, cx).whitespace_normal().pt(Space::Inline.px(window, cx))));
-        let mut elsewhere = vec![field];
-        elsewhere.extend(hub.added().iter().enumerate().map(|(index, added)| {
-            let id = added.id;
-            let remove =
-                small(("remove", index), "Remove").on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.hub.update(cx, |hub, cx| hub.remove(&id, cx));
-                }));
-            row(None, added.name.clone(), Some(added.address.clone()), Some(remove.into_any_element()), window, cx)
-        }));
-        div()
-            .flex()
-            .flex_col()
-            .gap(Space::Group.px(window, cx))
-            .child(group(general, window, cx))
-            .child(titled("On another network, or a VPN: add by address", group(elsewhere, window, cx), window, cx))
-            .when(!paired.is_empty(), |page| {
-                page.child(titled(
-                    "Paired: these can send to you without asking",
-                    group(paired, window, cx),
-                    window,
-                    cx,
-                ))
-            })
-            .into_any_element()
-    }
-
-    fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let address = self.address.read(cx).text().to_owned();
-        self.address.update(cx, |field, cx| field.set_text("", window, cx));
-        self.hub.update(cx, |hub, cx| hub.add(address, cx));
-    }
-
-    fn forget(&mut self, id: DeviceId, cx: &mut Context<Self>) {
-        self.hub.update(cx, |hub, cx| hub.forget(&id, cx));
-    }
-
-    fn choose_folder(&mut self, cx: &mut Context<Self>) {
-        let options =
-            PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Save here".into()) };
-        let picked = cx.prompt_for_paths(options);
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(folders))) = picked.await
-                && let Some(folder) = folders.into_iter().next()
-            {
-                let _ = this.update(cx, |this, cx| this.hub.update(cx, |hub, cx| hub.set_folder(folder, cx)));
-            }
-        })
-        .detach();
-    }
 }
 
-/// `~/Downloads`, as people know it.
-fn from_home(folder: &Path) -> String {
-    let short = std::env::home_dir().and_then(|home| Some(Path::new("~").join(folder.strip_prefix(home).ok()?)));
-    short.as_deref().unwrap_or(folder).display().to_string()
-}
-
-fn small(id: impl Into<ElementId>, label: &'static str) -> Button {
-    Button::new(id).variant(ButtonVariant::Secondary).size(ControlSize::Medium).label(label).accessibility_label(label)
-}
-
-fn titled(title: &'static str, group: Div, window: &Window, cx: &App) -> Div {
-    let (gap, side) = (Space::Tight.px(window, cx), Space::Related.px(window, cx));
-    div().flex().flex_col().gap(gap).child(quiet(title, cx).px(side)).child(group)
+pub fn small(id: impl Into<ElementId>, label: &str) -> Button {
+    Button::new(id)
+        .variant(ButtonVariant::Secondary)
+        .size(ControlSize::Medium)
+        .label(t!(label))
+        .accessibility_label(t!(label))
 }
 
 /// Rows on one rounded surface, a hairline between them.
-fn group(rows: impl IntoIterator<Item = Div>, window: &Window, cx: &App) -> Div {
+pub fn group(rows: impl IntoIterator<Item = Div>, window: &Window, cx: &App) -> Div {
     let theme = cx.theme();
     let line = theme.colors.border;
     div().flex_none().px(Space::Related.px(window, cx)).rounded(theme.radius.lg).bg(theme.colors.accent).children(
@@ -309,7 +191,7 @@ fn group(rows: impl IntoIterator<Item = Div>, window: &Window, cx: &App) -> Div 
     )
 }
 
-fn row(
+pub fn row(
     sign: Option<&'static str>,
     title: String,
     about: Option<String>,
@@ -338,42 +220,59 @@ fn row(
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let sidebar = self.sidebar(window, cx);
-        let content = match self.page {
+        let page = *cx.default_global::<Page>();
+        let content = match page {
             Page::Devices => self.devices.clone().into_any_element(),
             Page::History => scrolled("history", self.history(window, cx), window, cx),
-            Page::Settings => scrolled("settings", self.settings(window, cx), window, cx),
+            Page::Settings => scrolled("settings", self.settings.clone().into_any_element(), window, cx),
         };
-        let title = PAGES.iter().find(|(page, ..)| *page == self.page).map_or("", |(_, name, _)| name);
-        let can_clear = self.page == Page::History && !self.hub.read(cx).history.is_empty();
+        let title = PAGES.iter().find(|(there, ..)| *there == page).map_or("", |(_, name, _)| name);
+        let can_clear = page == Page::History && !self.hub.read(cx).history.is_empty();
         let clear = can_clear.then(|| {
-            small("clear", "Clear").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            small("clear-history", "clear").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.hub.update(cx, |hub, cx| hub.clear_history(cx));
             }))
         });
         let theme = cx.theme();
-        div().size_full().flex().text_color(theme.colors.foreground).child(sidebar).child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .flex()
-                .flex_col()
-                .bg(theme.colors.background)
-                .child(
-                    div()
-                        .id("bar")
-                        .flex_none()
-                        .h(px(BAR_HEIGHT))
-                        .px(Space::Group.px(window, cx))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
-                        .child(div().text_size(theme.text.title.size).font_weight(theme.text.title.weight).child(title))
-                        .children(clear),
-                )
-                .child(div().flex_1().min_h_0().child(content)),
-        )
+        let content = div()
+            .on_action(|_: &shell::CloseWindow, window, _| window.remove_window())
+            .size_full()
+            .flex()
+            .text_color(theme.colors.foreground)
+            .child(sidebar)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .bg(theme.colors.background)
+                    .child(
+                        div()
+                            .id("bar")
+                            .flex_none()
+                            .h(px(BAR_HEIGHT))
+                            .px(Space::Group.px(window, cx))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
+                            .child(
+                                div()
+                                    .text_size(theme.text.title.size)
+                                    .font_weight(theme.text.title.weight)
+                                    .child(t!(title).into_owned()),
+                            )
+                            .children(clear),
+                    )
+                    .child(div().flex_1().min_h_0().child(content)),
+            );
+        if cfg!(target_os = "macos") {
+            return content.into_any_element();
+        }
+        // Where the desktop gives a window no frame, as GNOME does, this draws one with the window's buttons.
+        Scaffold::new("frame").fixed().body_margin(px(0.)).child(content).into_any_element()
     }
 }
 

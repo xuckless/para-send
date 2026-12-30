@@ -4,7 +4,7 @@
 use std::{
     collections::{BTreeMap, VecDeque},
     net::{IpAddr, SocketAddr},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         mpsc::{self, RecvTimeoutError},
@@ -16,14 +16,22 @@ use std::{
 use futures_channel::mpsc::{UnboundedSender, unbounded};
 use futures_util::StreamExt as _;
 use para_send_core::{
-    ANSWER_WITHIN, Announcement, DeviceId, Error, Event, Form, Found, Identity, Limits, Line, PORT, Peer, Question,
-    Receiver, Stop, Target, Trust, Watch, announce, clean, collect, meet, pair, send, send_text, store, this_computer,
-    total_size, watch,
+    ANSWER_WITHIN, Accepts, Announcement, DeviceId, Error, Event, Form, Found, Identity, Limits, Line, PORT, Peer,
+    Question, Receiver, Stop, Target, Trust, Watch, announce, clean, collect, meet, pair, send, send_text, store,
+    this_computer, total_size, watch,
 };
-use parallax::{gpui::ClipboardItem, prelude::*};
+use parallax::{
+    gpui::{ClipboardItem, ClipboardKind},
+    prelude::*,
+};
+use rust_i18n::t;
 use serde::{Deserialize, Serialize};
 
-use crate::history::{KEPT, Record, Way};
+use crate::{
+    history::{KEPT, Record, Way},
+    theme::Taste,
+    words::explain,
+};
 
 const HISTORY: &str = "history.json";
 const SETTINGS: &str = "settings.json";
@@ -46,7 +54,7 @@ impl Errand {
                 titled(names.map(|name| clean(&name)))
             }
             Self::Text(text) => clean(text.trim()),
-            Self::Pair => "Pairing".to_owned(),
+            Self::Pair => t!("card.pair").into_owned(),
         }
     }
 }
@@ -55,9 +63,9 @@ impl Errand {
 fn titled(names: impl Iterator<Item = String>) -> String {
     let names: Vec<_> = names.collect();
     match &names[..] {
-        [] => "nothing".to_owned(),
+        [] => t!("title.nothing").into_owned(),
         [only] => only.clone(),
-        [first, rest @ ..] => format!("{first} and {} more", rest.len()),
+        [first, rest @ ..] => t!("title.more", first = first, count = rest.len()).into_owned(),
     }
 }
 
@@ -140,10 +148,20 @@ pub enum About {
 
 /// Worth telling the person even when nothing is on screen.
 pub enum News {
-    Asked(String),
-    Received { from: String, title: String },
-    Copied { from: String },
-    Failed { from: String, why: String },
+    Asked(ThreadId),
+    /// Answered, or nobody waits for the answer any more.
+    Settled(ThreadId),
+    Received {
+        from: String,
+        title: String,
+    },
+    Copied {
+        from: String,
+    },
+    Failed {
+        from: String,
+        why: String,
+    },
 }
 
 enum Signal {
@@ -175,13 +193,34 @@ enum Signal {
 
 type Signals = UnboundedSender<Signal>;
 
-/// What the person chose, kept between runs.
+/// What the person chose, kept between runs. Each is off, or `None`, for how the app is meant to be.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
-struct Settings {
+pub struct Settings {
+    /// What others see. `None` is the computer's own name.
+    name: Option<String>,
     /// Where things land. `None` is the system's downloads folder.
-    folder: Option<PathBuf>,
-    added: Vec<Added>,
+    pub folder: Option<PathBuf>,
+    pub accepts: Accepts,
+    pub forgets_history: bool,
+    pub taste: Taste,
+    /// `None` is the system's.
+    pub language: Option<String>,
+    /// Whether closing the window ends the app, instead of leaving it in the tray.
+    pub ends_with_window: bool,
+    pub added: Vec<Added>,
+    tray: Option<TraySpot>,
+}
+
+/// Where the tray icon was last clicked, in pixels, and how many of those make a point there. Only a click tells, so it
+/// is kept for the shortcut, next time too.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TraySpot {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub scale: f32,
 }
 
 /// A device at an address, for networks that don't carry discovery: a VPN, mostly.
@@ -218,11 +257,19 @@ impl Place {
 
 struct Engine {
     home: PathBuf,
+    downloads: PathBuf,
+    /// The computer's own.
+    name: String,
     /// Read by the receiver at the start of each transfer.
-    folder: Arc<Mutex<PathBuf>>,
+    landing: Arc<Mutex<Landing>>,
     me: Arc<Identity>,
     trust: Trust,
     port: u16,
+}
+
+struct Landing {
+    folder: PathBuf,
+    accepts: Accepts,
 }
 
 pub struct Hub {
@@ -261,7 +308,7 @@ impl Hub {
         let started = place.and_then(|place| start(place, &signals));
         let (engine, settings) = match started {
             Ok((engine, settings)) => (Ok(engine), settings),
-            Err(error) => (Err(error.to_string()), Settings::default()),
+            Err(error) => (Err(explain(&error)), Settings::default()),
         };
         // Says goodbye to the others at once, instead of standing there until they give up on it.
         cx.on_app_quit(|hub, _| {
@@ -305,8 +352,25 @@ impl Hub {
             .and_then(|announced| Ok((announced, watch(move |found| tell(&near, Signal::Near(found)))?)));
         match visible {
             Ok(visible) => self.visible = Some(visible),
-            Err(error) => self.engine = Err(error.to_string()),
+            Err(error) => self.engine = Err(explain(&error)),
         }
+    }
+
+    /// Forgets who was heard, and asks again who is there.
+    pub fn look_again(&mut self, cx: &mut Context<Self>) {
+        let Some(visible) = self.visible.take() else { return };
+        self.heard.clear();
+        self.reckon_near();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            // First, or its goodbye would take the new announcement along. It can take a moment.
+            cx.background_spawn(async move { drop(visible) }).await;
+            let _ = this.update(cx, |hub, cx| {
+                hub.appear();
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     #[cfg(test)]
@@ -331,21 +395,32 @@ impl Hub {
         self.engine.as_ref().err().map(String::as_str)
     }
 
-    pub fn my_name(&self) -> &str {
-        self.engine.as_ref().map_or("This computer", |engine| &engine.me.name)
+    pub fn my_name(&self) -> String {
+        self.engine.as_ref().map_or_else(|_| t!("this_computer").into_owned(), |engine| engine.me.name())
+    }
+
+    /// Nothing gives the computer its own name back.
+    pub fn rename(&mut self, name: &str, cx: &mut Context<Self>) {
+        let Ok(engine) = &self.engine else { return };
+        let name = Some(clean(name.trim())).filter(|name| !name.is_empty() && *name != engine.name);
+        if name == self.settings.name {
+            return cx.notify();
+        }
+        engine.me.set_name(name.clone().unwrap_or_else(|| engine.name.clone()));
+        self.change(|settings| settings.name = name, cx);
+        self.look_again(cx);
+    }
+
+    /// Where another network can reach this computer.
+    pub fn my_addresses(&self) -> String {
+        let port = self.engine.as_ref().map_or(PORT, |engine| engine.port);
+        let written = |ip| if port == PORT { format!("{ip}") } else { format!("{ip}:{port}") };
+        this_computer::addresses().into_iter().take(2).map(written).collect::<Vec<_>>().join(", ")
     }
 
     /// Where things land.
     pub fn folder(&self) -> Option<PathBuf> {
-        self.engine.as_ref().ok().map(|engine| engine.folder().clone())
-    }
-
-    pub fn set_folder(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
-        let Ok(engine) = &self.engine else { return };
-        engine.folder().clone_from(&folder);
-        self.settings.folder = Some(folder);
-        self.keep_settings();
-        cx.notify();
+        self.engine.as_ref().ok().map(|engine| engine.landing().folder.clone())
     }
 
     fn keep_settings(&self) {
@@ -354,8 +429,29 @@ impl Hub {
         }
     }
 
-    pub fn added(&self) -> &[Added] {
-        &self.settings.added
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    pub fn change(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
+        change(&mut self.settings);
+        if let Ok(engine) = &self.engine {
+            *engine.landing() = Landing::of(&self.settings, &engine.downloads);
+        }
+        self.keep_settings();
+        self.reckon_near();
+        cx.notify();
+    }
+
+    pub fn tray_spot(&self) -> Option<TraySpot> {
+        self.settings.tray
+    }
+
+    pub fn set_tray_spot(&mut self, spot: TraySpot) {
+        if self.settings.tray != Some(spot) {
+            self.settings.tray = Some(spot);
+            self.keep_settings();
+        }
     }
 
     /// Looks who is at `address`, and keeps them.
@@ -367,7 +463,7 @@ impl Hub {
         let (me, signals) = (engine.me.clone(), self.signals.clone());
         let looking = thread::Builder::new().spawn(move || {
             let found = Target::at(&address).ok_or(Error::NotFound(address.clone())).and_then(|at| meet(&me, &at));
-            let found = found.map_err(|error| error.to_string());
+            let found = found.map_err(|error| explain(&error));
             let added = found.map(|Peer { id, name, os, form }| Added { id, name, os, form, address });
             tell(&signals, Signal::Added(added));
         });
@@ -375,13 +471,6 @@ impl Hub {
             Ok(_) => Adding::Looking,
             Err(error) => Adding::Failed(error.to_string()),
         };
-        cx.notify();
-    }
-
-    pub fn remove(&mut self, device: &DeviceId, cx: &mut Context<Self>) {
-        self.settings.added.retain(|added| added.id != *device);
-        self.keep_settings();
-        self.reckon_near();
         cx.notify();
     }
 
@@ -417,6 +506,9 @@ impl Hub {
     }
 
     fn remember(&mut self, record: Record) {
+        if self.settings.forgets_history {
+            return;
+        }
         self.history.insert(0, record);
         self.history.truncate(KEPT);
         self.keep_history();
@@ -442,7 +534,7 @@ impl Hub {
             let step = match carry(&doing, &me, &trust, &target, &stopper, &signals) {
                 Ok(left_out) => Step::Finished { items: Vec::new(), left_out },
                 Err(Error::Stopped) => Step::Stopped,
-                Err(error) => Step::Failed(error.to_string()),
+                Err(error) => Step::Failed(explain(&error)),
             };
             if doing == Errand::Pair {
                 tell(&signals, Signal::Paired);
@@ -472,6 +564,7 @@ impl Hub {
         {
             // The thread may have stopped waiting, which is a no already.
             let _ = ask.reply.send(yes);
+            cx.emit(News::Settled(id));
             if let (true, About::Files { title, .. }) = (yes, ask.about) {
                 // So that a yes is seen at once, and so is anything that goes wrong after it.
                 let (device, state, stop) = (self.device_of(ask.peer), JobState::Waiting, Stop::default());
@@ -479,6 +572,12 @@ impl Hub {
             }
             cx.notify();
         }
+    }
+
+    /// The person has read how this one ended.
+    pub fn dismiss(&mut self, id: ThreadId, cx: &mut Context<Self>) {
+        self.jobs.retain(|job| job.id != id || !job.state.is_over());
+        cx.notify();
     }
 
     /// The person has seen how these ended.
@@ -495,14 +594,18 @@ impl Hub {
                 self.reckon_near();
             }
             Signal::Asked(ask) => {
-                cx.emit(News::Asked(ask.peer.name.clone()));
+                let id = ask.id;
                 // Two people are looking at a code right now; files can wait.
                 match ask.about {
                     About::SameCode(_) => self.asks.push_front(ask),
                     About::Files { .. } | About::Text(_) => self.asks.push_back(ask),
                 }
+                cx.emit(News::Asked(id));
             }
-            Signal::Unanswered(id) => self.asks.retain(|ask| ask.id != id),
+            Signal::Unanswered(id) => {
+                self.asks.retain(|ask| ask.id != id);
+                cx.emit(News::Settled(id));
+            }
             Signal::Arriving { id, peer, title, stop } => {
                 let device = self.device_of(peer);
                 self.begin(Job { id, device, title, state: JobState::Waiting, stop, errand: None });
@@ -529,9 +632,9 @@ impl Hub {
             }
             Signal::Added(Err(why)) => self.adding = Adding::Failed(why),
             Signal::Copied { id, peer, text } => {
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                cx.write_clipboard(ClipboardKind::Standard, ClipboardItem::new_string(text));
                 cx.emit(News::Copied { from: peer.name.clone() });
-                let (device, title) = (self.device_of(peer), "text to paste".to_owned());
+                let (device, title) = (self.device_of(peer), t!("title.pasted").into_owned());
                 let state = JobState::Done { items: Vec::new(), left_out: 0 };
                 self.begin(Job { id, device, title, state, stop: Stop::default(), errand: None });
             }
@@ -548,9 +651,17 @@ impl Hub {
             JobState::Done { items, .. } if !was_over && job.errand != Some(Errand::Pair) => Some(Record {
                 at: SystemTime::now(),
                 device: job.device.name.clone(),
-                title: job.title.clone(),
+                id: Some(job.device.id),
+                title: match &job.errand {
+                    // What was copied can be a password; that it was sent is enough.
+                    Some(Errand::Text(_)) => t!("title.text").into_owned(),
+                    _ => job.title.clone(),
+                },
                 way: if job.errand.is_none() { Way::Received } else { Way::Sent },
-                items: items.clone(),
+                items: match &job.errand {
+                    Some(Errand::Files(paths)) => paths.clone(),
+                    _ => items.clone(),
+                },
             }),
             _ => None,
         };
@@ -588,9 +699,15 @@ impl Hub {
     }
 }
 
+impl Landing {
+    fn of(settings: &Settings, downloads: &Path) -> Self {
+        Self { folder: settings.folder.clone().unwrap_or_else(|| downloads.to_owned()), accepts: settings.accepts }
+    }
+}
+
 impl Engine {
-    fn folder(&self) -> MutexGuard<'_, PathBuf> {
-        self.folder.lock().unwrap_or_else(PoisonError::into_inner)
+    fn landing(&self) -> MutexGuard<'_, Landing> {
+        self.landing.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn keep(&self, name: &str, value: &impl Serialize) {
@@ -602,7 +719,6 @@ impl Engine {
 
 fn start(place: Place, signals: &Signals) -> Result<(Engine, Settings), Error> {
     let Place { home, downloads, name } = place;
-    let me = Arc::new(Identity::load(&home, name)?);
     let trust = Trust::new(&home);
     let listener = this_computer::listen(PORT)?;
     let port = listener.local_addr()?.port();
@@ -612,12 +728,14 @@ fn start(place: Place, signals: &Signals) -> Result<(Engine, Settings), Error> {
         log::error!("{error}");
         Settings::default()
     });
-    let folder = Arc::new(Mutex::new(settings.folder.clone().unwrap_or(downloads)));
-    let landing = folder.clone();
+    let me = Arc::new(Identity::load(&home, settings.name.clone().unwrap_or_else(|| name.clone()))?);
+    let landing = Arc::new(Mutex::new(Landing::of(&settings, &downloads)));
+    let (folder, accepts) = (landing.clone(), landing.clone());
     let receiver = Arc::new(Receiver {
         me: me.clone(),
         trust: trust.clone(),
-        destination: Box::new(move || landing.lock().unwrap_or_else(PoisonError::into_inner).clone()),
+        destination: Box::new(move || folder.lock().unwrap_or_else(PoisonError::into_inner).folder.clone()),
+        accepts: Box::new(move || accepts.lock().unwrap_or_else(PoisonError::into_inner).accepts),
         limits: Limits::default(),
         ask: Box::new(move |question, line| {
             let (peer, about) = match question {
@@ -632,7 +750,7 @@ fn start(place: Place, signals: &Signals) -> Result<(Engine, Settings), Error> {
         tell: Box::new(move |event| relay(&telling, event)),
     });
     thread::Builder::new().spawn(move || receiver.serve(&listener))?;
-    Ok((Engine { home, folder, me, trust, port }, settings))
+    Ok((Engine { home, downloads, name, landing, me, trust, port }, settings))
 }
 
 fn top_names(entries: &[para_send_core::Entry]) -> impl Iterator<Item = String> {
@@ -658,7 +776,7 @@ fn relay(signals: &Signals, event: Event) {
         Event::Paired(_) => Signal::Paired,
         Event::Failed { error: Error::Stopped, .. } => Signal::Step(id, Step::Stopped),
         Event::Failed { peer: Some(peer), error } => {
-            Signal::ArrivalFailed { id, peer: peer.clone(), why: error.to_string() }
+            Signal::ArrivalFailed { id, peer: peer.clone(), why: explain(error) }
         }
         // Anything on the network can knock; it's no concern of the person's.
         Event::Failed { peer: None, error } => return log::debug!("a connection failed: {error}"),

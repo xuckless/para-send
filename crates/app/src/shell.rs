@@ -1,15 +1,18 @@
 //! What is there when nothing is on screen: the tray icon, the shortcut, the one running copy, and the popover they
 //! open.
 
+use std::{thread::ThreadId, time::Duration};
+
+use para_send_core::bytes;
 use parallax::{
-    OpenedBy,
+    AppAction, OpenedBy,
     gpui::{
         self, ActivationPolicy, AnyWindowHandle, AppContext as _, Bounds, Global, Menu, Point, QuitMode,
         TitlebarOptions, WindowBounds, WindowKind, point,
     },
     icons::icon,
     prelude::*,
-    widgets::{ControlSize, DropdownMenu, MenuItem},
+    widgets::{ControlSize, DropdownMenu, MenuItem, i18n::Language},
 };
 use parallax_desktop_app_lifecycle::{self as lifecycle, SingleInstance, claim_single_instance};
 use parallax_global_keyboard_shortcuts::{GlobalShortcut, register_global_shortcut};
@@ -17,13 +20,15 @@ use parallax_notifications::{self as notifications, Notification};
 use parallax_tray_icon::{
     IconBounds, Tray, TrayConfig, TrayEvent, TrayImage, TrayMenuItem, popup_bounds_beside, show_tray_icon,
 };
+use rust_i18n::t;
 
 use crate::{
     devices,
-    hub::{Hub, News, Place},
+    history::Way,
+    hub::{About, Hub, News, Place, TraySpot},
     popover::{self, Popover},
     theme,
-    window::{self, MainWindow},
+    window::{self, MainWindow, Page},
 };
 
 const APP_ID: &str = "io.github.xuckless.parasend";
@@ -31,19 +36,33 @@ const NAME: &str = "Para Send";
 const SHORTCUT: &str = "Ctrl+Alt+S";
 pub const SHORTCUT_SHOWN: &str = if cfg!(target_os = "macos") { "⌃⌥S" } else { "Ctrl+Alt+S" };
 
-actions!(para_send, [Quit, CloseWindow]);
-/// 44 x 44 RGBA, drawn by `assets/make_tray.py`.
-const ICON: &[u8] = include_bytes!("../assets/tray.rgba");
+actions!(para_send, [Quit]);
+actions!(
+    para_send,
+    [
+        /// Closes the window it is pressed in.
+        CloseWindow
+    ]
+);
+// What the buttons on a notification do, to the thing it is about.
+actions!(para_send, [Accept, Decline, ShowReceived]);
+/// RGBA and its side, drawn by `crates/icons`. A Mac takes the shape alone and colours it for its menu bar.
+const ICON: (&[u8], u32) = if cfg!(target_os = "macos") {
+    (include_bytes!("../assets/tray-mac.rgba"), 44)
+} else {
+    (include_bytes!("../assets/tray.rgba"), 64)
+};
 
 struct Shell {
     hub: Entity<Hub>,
     popover: Showing,
     main: Showing,
-    /// Where the tray icon was when last clicked. Linux never says.
-    icon: Option<IconBounds>,
-    /// Pixels per point on the icon's screen, learnt from the popover itself: only a window knows it.
-    scale: f32,
+    /// Where the tray icon was when last clicked, perhaps before today. Linux never says. Its scale is learnt from the
+    /// popover itself: only a window knows it.
+    icon: Option<TraySpot>,
     starts_at_login: bool,
+    /// The notification just pressed, until it is known whether that was on one of its buttons.
+    pressed: Option<String>,
     _tray: Option<Tray>,
     _shortcut: Option<GlobalShortcut>,
     _only_copy: Option<SingleInstance>,
@@ -73,6 +92,7 @@ pub fn launch(cx: &mut App) {
 }
 
 fn start(only_copy: Option<SingleInstance>, cx: &mut App) {
+    cx.set_app_identity(APP_ID, NAME);
     cx.set_activation_policy(ActivationPolicy::Accessory);
     cx.set_quit_mode(QuitMode::Explicit);
     parallax::widgets::init(cx);
@@ -82,22 +102,29 @@ fn start(only_copy: Option<SingleInstance>, cx: &mut App) {
         log::warn!("notifications can't be answered: {error}");
     }
     parallax::on_app_opened(cx, |opened, cx| match opened.by {
-        OpenedBy::Notification => open_popover(cx),
+        OpenedBy::Notification => pressed_notification(opened.page, cx),
         _ => open_window(cx),
     });
+    cx.on_action(|_: &Accept, cx| answer_notification(true, cx));
+    cx.on_action(|_: &Decline, cx| answer_notification(false, cx));
+    cx.on_action(|_: &ShowReceived, cx| {
+        cx.global_mut::<Shell>().pressed = None;
+        show_received(cx);
+    });
+    cx.on_action(|_: &devices::AddByAddress, cx| open_page(Page::Settings, cx));
     cx.on_action(|_: &Quit, cx| cx.quit());
     let (close, quit) = if cfg!(target_os = "macos") { ("cmd-w", "cmd-q") } else { ("ctrl-w", "ctrl-q") };
     cx.bind_keys([KeyBinding::new(close, CloseWindow, None), KeyBinding::new(quit, Quit, None)]);
-    cx.set_menus([
-        Menu::new(NAME).items([gpui::MenuItem::action("Quit Para Send", Quit)]),
-        Menu::new("File").items([gpui::MenuItem::action("Close", CloseWindow)]),
-    ]);
     cx.on_window_closed(|cx, closed| {
         let shell = cx.global_mut::<Shell>();
         if matches!(shell.main, Showing::Window(window) if window.window_id() == closed) {
             shell.main = Showing::Nothing;
             let hub = shell.hub.clone();
+            if hub.read(cx).settings().ends_with_window {
+                return cx.quit();
+            }
             hub.update(cx, |hub, cx| hub.forget_finished(cx));
+            cx.set_global(Page::default());
             cx.set_activation_policy(ActivationPolicy::Accessory);
         }
     })
@@ -108,22 +135,27 @@ fn start(only_copy: Option<SingleInstance>, cx: &mut App) {
         hub.appear();
         hub
     });
-    let is_new = hub.read(cx).is_new;
+    let (is_new, icon) = (hub.read(cx).is_new, hub.read(cx).tray_spot());
     cx.subscribe(&hub, |_, news, cx| announce(news, cx)).detach();
     cx.set_global(Shell {
         hub,
         popover: Showing::Nothing,
         main: Showing::Nothing,
-        icon: None,
-        scale: if cfg!(target_os = "macos") { 2. } else { 1. },
+        icon,
         starts_at_login: false,
+        pressed: None,
         _tray: None,
         _shortcut: None,
         _only_copy: only_copy,
     });
 
+    let settings = cx.global::<Shell>().hub.read(cx).settings();
+    let (taste, language) = (settings.taste, settings.language.clone());
+    theme::set_taste(taste, cx);
+    speak(language.as_deref(), cx);
+
     let tray = show_tray_icon(tray_config(), on_tray, cx);
-    let shortcut = register_global_shortcut(SHORTCUT, "Open Para Send", toggle, cx);
+    let shortcut = register_global_shortcut(SHORTCUT, &t!("open"), toggle, cx);
     let at_login = lifecycle::is_start_at_login(NAME, cx);
     cx.spawn(async move |cx| {
         let (tray, shortcut, at_login) = (tray.await, shortcut.await, at_login.await);
@@ -143,29 +175,56 @@ fn start(only_copy: Option<SingleInstance>, cx: &mut App) {
     .detach();
 }
 
-fn tray_config() -> TrayConfig {
+/// Everything in `language`, or the system's.
+pub fn speak(language: Option<&str>, cx: &mut App) {
+    Language::choose(cx, language);
+    cx.set_menus([
+        Menu::new(NAME).items([gpui::MenuItem::action(t!("quit"), Quit)]),
+        Menu::new(t!("window")).items([gpui::MenuItem::action(t!("close"), CloseWindow)]),
+    ]);
+    let menu = tray_menu();
+    if let Some(tray) = cx.global::<Shell>()._tray.as_ref().filter(|_| !menu.is_empty())
+        && let Err(error) = tray.set_menu(&menu)
+    {
+        log::warn!("the tray's menu stays as it was: {error}");
+    }
+}
+
+fn tray_menu() -> Vec<TrayMenuItem> {
     // A Mac would show a menu instead of telling us about the click. GNOME shows nothing but the menu.
-    let menu = if cfg!(target_os = "macos") {
+    if cfg!(target_os = "macos") {
         Vec::new()
     } else {
         vec![
-            TrayMenuItem::item("popover", "Send or Receive"),
-            TrayMenuItem::item("window", "Open Para Send"),
+            TrayMenuItem::item("popover", t!("send_or_receive")),
+            TrayMenuItem::item("window", t!("open")),
             TrayMenuItem::Separator,
-            TrayMenuItem::item("quit", "Quit"),
+            TrayMenuItem::item("quit", t!("quit")),
         ]
-    };
+    }
+}
+
+fn tray_config() -> TrayConfig {
     TrayConfig {
-        image: TrayImage { rgba: ICON.to_vec(), width: 44, height: 44, is_template: true },
+        image: TrayImage {
+            rgba: ICON.0.to_vec(),
+            width: ICON.1,
+            height: ICON.1,
+            is_template: cfg!(target_os = "macos"),
+        },
         tooltip: Some(NAME.to_owned()),
-        menu,
+        menu: tray_menu(),
     }
 }
 
 fn on_tray(event: TrayEvent, cx: &mut App) {
     match event {
         TrayEvent::Clicked { icon, .. } => {
-            cx.global_mut::<Shell>().icon = icon;
+            if let Some(IconBounds { x, y, width, height }) = icon {
+                let shell = cx.global_mut::<Shell>();
+                let scale = shell.icon.map_or(if cfg!(target_os = "macos") { 2. } else { 1. }, |icon| icon.scale);
+                keep_icon(TraySpot { x, y, width, height, scale }, cx);
+            }
             toggle(cx);
         }
         TrayEvent::MenuItemChosen { id } => match id.as_str() {
@@ -175,6 +234,12 @@ fn on_tray(event: TrayEvent, cx: &mut App) {
         },
         _ => {}
     }
+}
+
+fn keep_icon(icon: TraySpot, cx: &mut App) {
+    let shell = cx.global_mut::<Shell>();
+    shell.icon = Some(icon);
+    shell.hub.clone().update(cx, |hub, _| hub.set_tray_spot(icon));
 }
 
 fn toggle(cx: &mut App) {
@@ -207,7 +272,7 @@ fn open_popover(cx: &mut App) {
         }
         Showing::Nothing => {}
     }
-    let (hub, scale, bounds) = (shell.hub.clone(), shell.scale, place(shell, cx));
+    let (hub, icon, bounds) = (shell.hub.clone(), shell.icon, place(shell, cx));
     cx.global_mut::<Shell>().popover = Showing::Opening;
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -235,10 +300,12 @@ fn open_popover(cx: &mut App) {
                 }
             };
             cx.global_mut::<Shell>().popover = Showing::Window(window);
-            let real = window.update(cx, |_, window, _| window.scale_factor()).unwrap_or(scale);
+            let real = window.update(cx, |_, window, _| window.scale_factor()).ok();
             // Put in the wrong place by a wrong guess, which happens once at most.
-            if real != scale && cx.global::<Shell>().icon.is_some() {
-                cx.global_mut::<Shell>().scale = real;
+            if let (Some(icon), Some(scale)) = (icon, real)
+                && icon.scale != scale
+            {
+                keep_icon(TraySpot { scale, ..icon }, cx);
                 let _ = window.update(cx, |_, window, _| window.remove_window());
                 cx.global_mut::<Shell>().popover = Showing::Nothing;
                 return open_popover(cx);
@@ -247,6 +314,12 @@ fn open_popover(cx: &mut App) {
         });
     })
     .detach();
+}
+
+pub fn open_page(page: Page, cx: &mut App) {
+    close_popover(cx);
+    cx.set_global(page);
+    open_window(cx);
 }
 
 /// The main window. While it is open this is an app like any other, with a place in the Dock.
@@ -284,7 +357,10 @@ fn open_window(cx: &mut App) {
         let opened = opened.await;
         cx.update(|cx| {
             cx.global_mut::<Shell>().main = match opened {
-                Ok(window) => Showing::Window(window.into()),
+                Ok(window) => {
+                    ask_to_notify(window.into(), cx);
+                    Showing::Window(window.into())
+                }
                 Err(error) => {
                     log::error!("no window: {error:#}");
                     Showing::Nothing
@@ -299,7 +375,9 @@ fn open_window(cx: &mut App) {
 /// Beside the tray icon, or in the corner trays are in.
 fn place(shell: &Shell, cx: &App) -> Bounds<Pixels> {
     let popover = size(px(popover::SIZE.0), px(popover::SIZE.1));
-    let beside = shell.icon.and_then(|icon| popup_bounds_beside(icon, shell.scale, popover, cx));
+    let beside = shell.icon.and_then(|TraySpot { x, y, width, height, scale }| {
+        popup_bounds_beside(IconBounds { x, y, width, height }, scale, popover, cx)
+    });
     beside.unwrap_or_else(|| {
         let area = cx.primary_display().map(|display| display.visible_bounds()).unwrap_or_default();
         let at: Point<Pixels> = if cfg!(target_os = "windows") {
@@ -328,47 +406,125 @@ fn announce(news: &News, cx: &mut App) {
     let shell = cx.global::<Shell>();
     let is_open = !matches!(shell.popover, Showing::Nothing)
         || matches!(shell.main, Showing::Window(window) if cx.active_window() == Some(window));
-    let (id, title, body) = match news {
+    let notification = match news {
+        News::Settled(id) => return drop_later(notifications::cancel(&question(*id), cx), cx),
         // On the clipboard is nowhere to be seen, so this is always said.
-        News::Copied { from } => ("copied", format!("{from} put something on your clipboard"), String::new()),
+        News::Copied { from } => Notification::new("copied", t!("notice.copied", name = from)),
         _ if is_open => return,
-        News::Asked(from) => ("asked", format!("{from} is waiting for your answer"), "Click to answer".to_owned()),
-        News::Received { from, title } => ("received", format!("From {from}"), title.clone()),
-        News::Failed { from, why } => ("failed", format!("Something from {from} didn't arrive"), why.clone()),
+        News::Asked(id) => {
+            let Some(ask) = shell.hub.read(cx).asks.iter().find(|ask| ask.id == *id) else { return };
+            let name = &ask.peer.name;
+            let (title, body, yes) = match &ask.about {
+                // Only someone who has compared the two can say yes to this.
+                About::SameCode(_) => (t!("notice.pair", name = name), t!("notice.compare").into_owned(), None),
+                About::Files { title, size } => {
+                    (t!("ask.files", name = name), format!("{title}, {}", bytes(*size)), Some("accept"))
+                }
+                About::Text(text) => (t!("ask.text", name = name), text.chars().take(200).collect(), Some("copy")),
+            };
+            let asked = Notification::new(question(*id), title).body(body);
+            match yes {
+                Some(yes) => asked
+                    .button(AppAction::new(Accept).title(t!(yes)))
+                    .button(AppAction::new(Decline).title(t!("decline"))),
+                None => asked,
+            }
+        }
+        News::Received { from, title } => Notification::new(RECEIVED, t!("notice.received", name = from))
+            .body(title.clone())
+            .button(AppAction::new(ShowReceived).title(t!("card.show"))),
+        News::Failed { from, why } => Notification::new("failed", t!("notice.failed", name = from)).body(why.clone()),
     };
-    let shown = notifications::show(Notification::new(id, title).body(body), cx);
-    cx.spawn(async move |_| {
+    let is_question = matches!(news, News::Asked(_));
+    let shown = notifications::show(notification, cx);
+    cx.spawn(async move |cx| {
         if let Err(error) = shown.await {
             log::warn!("cannot notify: {error}");
+            // Someone is waiting, and there is no other way to say so.
+            if is_question {
+                cx.update(open_popover);
+            }
         }
     })
     .detach();
+}
+
+const RECEIVED: &str = "received";
+
+/// The name of the notification about a question.
+fn question(id: ThreadId) -> String {
+    format!("{id:?}")
+}
+
+fn drop_later(task: Task<Result<(), notifications::Error>>, cx: &App) {
+    cx.spawn(async move |_| {
+        if let Err(error) = task.await {
+            log::debug!("a notification stays: {error}");
+        }
+    })
+    .detach();
+}
+
+/// A press on a button comes as a press on the notification and then as the button's action. So this waits a turn, and
+/// opens something only when no action has taken the press.
+fn pressed_notification(name: Option<String>, cx: &mut App) {
+    let Some(shell) = cx.has_global::<Shell>().then(|| cx.global_mut::<Shell>()) else { return };
+    shell.pressed = Some(name.unwrap_or_default());
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(Duration::from_millis(50)).await;
+        cx.update(|cx| match cx.global_mut::<Shell>().pressed.take().as_deref() {
+            None => {}
+            Some(RECEIVED) => show_received(cx),
+            Some(_) => open_popover(cx),
+        });
+    })
+    .detach();
+}
+
+fn answer_notification(yes: bool, cx: &mut App) {
+    let shell = cx.global_mut::<Shell>();
+    let (pressed, hub) = (shell.pressed.take(), shell.hub.clone());
+    hub.update(cx, |hub, cx| {
+        let asked = hub.asks.iter().map(|ask| ask.id).find(|id| pressed.as_ref() == Some(&question(*id)));
+        if let Some(id) = asked {
+            hub.answer(id, yes, cx);
+        }
+    });
+}
+
+fn show_received(cx: &mut App) {
+    let history = &cx.global::<Shell>().hub.read(cx).history;
+    let last = history.iter().find(|record| record.way == Way::Received).and_then(|record| record.items.first());
+    if let Some(item) = last.cloned() {
+        cx.reveal_path(&item);
+    }
 }
 
 /// The popover's menu.
 pub fn menu(cx: &App) -> impl IntoElement + use<> {
     let folder = cx.global::<Shell>().hub.read(cx).folder();
     DropdownMenu::new("more")
-        .accessibility_label("More")
+        .accessibility_label(t!("more"))
         .trigger(
             Button::new("more-button")
                 .variant(ButtonVariant::Ghost)
                 .size(ControlSize::Medium)
-                .accessibility_label("More")
+                .accessibility_label(t!("more"))
                 .icon(icon("ellipsis")),
         )
         .items([
-            MenuItem::new("Open Para Send").on_select(|_, cx| {
-                close_popover(cx);
-                open_window(cx);
+            MenuItem::new(t!("open")).on_select(|_, cx| open_page(Page::Devices, cx)),
+            MenuItem::new(t!("look_again")).on_select(|_, cx| {
+                cx.global::<Shell>().hub.clone().update(cx, |hub, cx| hub.look_again(cx));
             }),
-            MenuItem::new("Show Received Files").on_select(move |_, cx| {
+            MenuItem::new(t!("by_address")).on_select(|_, cx| open_page(Page::Settings, cx)),
+            MenuItem::new(t!("show_received")).on_select(move |_, cx| {
                 if let Some(folder) = &folder {
                     cx.open_with_system(folder);
                 }
             }),
             MenuItem::separator(),
-            MenuItem::new("Quit Para Send").on_select(|_, cx| cx.quit()),
+            MenuItem::new(t!("quit")).on_select(|_, cx| cx.quit()),
         ])
 }
 
