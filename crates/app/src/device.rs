@@ -18,6 +18,7 @@ struct Shape {
 }
 
 const LAPTOP: Shape = Shape { screen: (72., 47.), below: &[(92., 5.)] };
+const PHONE: Shape = Shape { screen: (31., 56.), below: &[] };
 const DESKTOP: Shape = Shape { screen: (80., 47.), below: &[(12., 6.), (32., 3.)] };
 /// Between the edge of the screen and what fills it.
 const BEZEL: f32 = 3.;
@@ -26,6 +27,7 @@ fn shape_of(form: Form) -> &'static Shape {
     match form {
         Form::Laptop => &LAPTOP,
         Form::Desktop => &DESKTOP,
+        Form::Phone => &PHONE,
     }
 }
 
@@ -87,7 +89,6 @@ pub fn draw(form: Form, job: Option<&Job>, cx: &App) -> impl IntoElement {
             Some(animated_svg(id, Arc::new(drawing)).size_full().into_any_element())
         }
     });
-    let last = below.len() - 1;
     div()
         .flex()
         .flex_col()
@@ -116,7 +117,7 @@ pub fn draw(form: Form, job: Option<&Job>, cx: &App) -> impl IntoElement {
         )
         .children(below.iter().enumerate().map(move |(index, (width, height))| {
             let part = div().w(px(*width)).h(px(*height)).bg(colors.muted_foreground);
-            if index == last { part.rounded_b(radius.sm) } else { part }
+            if index + 1 == below.len() { part.rounded_b(radius.sm) } else { part }
         }))
 }
 

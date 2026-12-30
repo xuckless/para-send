@@ -20,6 +20,7 @@ use para_send_core::{
     Question, Receiver, Stop, Target, Trust, Watch, announce, clean, collect, meet, pair, send, send_text, store,
     this_computer, total_size, watch,
 };
+use para_send_localsend::LocalSend;
 use parallax::{
     gpui::{ClipboardItem, ClipboardKind},
     prelude::*,
@@ -166,6 +167,8 @@ pub enum News {
 
 enum Signal {
     Near(Vec<Found>),
+    /// Those with LocalSend.
+    Others(Vec<Found>),
     Asked(Ask),
     /// Nobody answered in time.
     Unanswered(ThreadId),
@@ -265,6 +268,7 @@ struct Engine {
     me: Arc<Identity>,
     trust: Trust,
     port: u16,
+    receiver: Arc<Receiver>,
 }
 
 struct Landing {
@@ -277,13 +281,16 @@ pub struct Hub {
     signals: Signals,
     /// Visible to others, and seeing them, for as long as this lives.
     visible: Option<(Announcement, Watch)>,
+    /// The same among LocalSend devices, once this has appeared. Missing where it can't run.
+    localsend: Option<Arc<LocalSend>>,
     settings: Settings,
     /// Never started before on this computer.
     pub is_new: bool,
     pub adding: Adding,
     /// Heard on this network.
     heard: Vec<Found>,
-    /// Everyone there is to send to: heard, and added by address.
+    others: Vec<Found>,
+    /// Everyone there is to send to: heard, added by address, and those with LocalSend.
     pub near: Vec<Found>,
     pub paired: BTreeMap<DeviceId, String>,
     pub jobs: Vec<Job>,
@@ -320,10 +327,12 @@ impl Hub {
             engine,
             signals,
             visible: None,
+            localsend: None,
             settings,
             is_new,
             adding: Adding::Idle,
             heard: Vec::new(),
+            others: Vec::new(),
             near: Vec::new(),
             paired: BTreeMap::new(),
             jobs: Vec::new(),
@@ -352,8 +361,28 @@ impl Hub {
             .and_then(|announced| Ok((announced, watch(move |found| tell(&near, Signal::Near(found)))?)));
         match visible {
             Ok(visible) => self.visible = Some(visible),
-            Err(error) => self.engine = Err(explain(&error)),
+            Err(error) => return self.engine = Err(explain(&error)),
         }
+        if let Some(localsend) = &self.localsend {
+            return localsend.look_again();
+        }
+        let others = self.signals.clone();
+        let started = LocalSend::start(engine.me.clone(), Some(engine.receiver.clone()), move |found| {
+            tell(&others, Signal::Others(found));
+        });
+        // Para Send devices are all there without it.
+        self.localsend = started.inspect_err(|error| log::warn!("nothing with LocalSend: {error}")).ok();
+    }
+
+    /// Whether LocalSend is the only way to a device. Pairing with one goes one way: it is accepted from.
+    pub fn is_by_localsend(&self, device: &DeviceId) -> bool {
+        self.others.iter().any(|other| other.id == *device)
+            && !self
+                .heard
+                .iter()
+                .map(|own| own.id)
+                .chain(self.settings.added.iter().map(|own| own.id))
+                .any(|id| id == *device)
     }
 
     /// Forgets who was heard, and asks again who is there.
@@ -488,6 +517,9 @@ impl Hub {
                 }
             }
         }
+        // One that has both is one device, and Para Send is the better way to it.
+        let others = self.others.iter().filter(|other| self.is_by_localsend(&other.id)).cloned().collect::<Vec<_>>();
+        self.near.extend(others);
     }
 
     pub fn forget(&mut self, device: &DeviceId, cx: &mut Context<Self>) {
@@ -525,13 +557,14 @@ impl Hub {
         let (me, trust, signals) = (engine.me.clone(), engine.trust.clone(), self.signals.clone());
         let known = self.settings.added.iter().find(|added| added.id == device.id).map(|added| added.address.clone());
         let mut target = Target { addresses: device.addresses.clone(), expected: Some(device.id) };
+        let localsend = self.localsend.clone().filter(|_| self.is_by_localsend(&device.id));
         let (doing, stop) = (errand.clone(), Stop::default());
         let stopper = stop.clone();
         let thread = thread::Builder::new().spawn(move || {
             target
                 .addresses
                 .extend(known.and_then(|address| Target::at(&address)).into_iter().flat_map(|at| at.addresses));
-            let step = match carry(&doing, &me, &trust, &target, &stopper, &signals) {
+            let step = match carry(&doing, &me, &trust, &target, localsend.as_deref(), &stopper, &signals) {
                 Ok(left_out) => Step::Finished { items: Vec::new(), left_out },
                 Err(Error::Stopped) => Step::Stopped,
                 Err(error) => Step::Failed(explain(&error)),
@@ -591,6 +624,10 @@ impl Hub {
             Signal::Near(near) => {
                 let me = self.engine.as_ref().ok().map(|engine| engine.me.id);
                 self.heard = near.into_iter().filter(|device| Some(device.id) != me).collect();
+                self.reckon_near();
+            }
+            Signal::Others(others) => {
+                self.others = others;
                 self.reckon_near();
             }
             Signal::Asked(ask) => {
@@ -749,8 +786,9 @@ fn start(place: Place, signals: &Signals) -> Result<(Engine, Settings), Error> {
         }),
         tell: Box::new(move |event| relay(&telling, event)),
     });
-    thread::Builder::new().spawn(move || receiver.serve(&listener))?;
-    Ok((Engine { home, downloads, name, landing, me, trust, port }, settings))
+    let serving = receiver.clone();
+    thread::Builder::new().spawn(move || serving.serve(&listener))?;
+    Ok((Engine { home, downloads, name, landing, me, trust, port, receiver }, settings))
 }
 
 fn top_names(entries: &[para_send_core::Entry]) -> impl Iterator<Item = String> {
@@ -790,6 +828,7 @@ fn carry(
     me: &Identity,
     trust: &Trust,
     target: &Target,
+    localsend: Option<&LocalSend>,
     stop: &Stop,
     signals: &Signals,
 ) -> Result<usize, Error> {
@@ -798,14 +837,22 @@ fn carry(
             let found = collect(paths)?;
             let size = total_size(found.sources.iter().map(|source| &source.entry)).ok_or(Error::ImpossibleSize)?;
             let (id, mut pace) = (thread::current().id(), Pace::default());
-            send(me, target, &found.sources, stop, |done| {
+            let moved = |done| {
                 if pace.is_due(done == size) {
                     tell(signals, Signal::Step(id, Step::Moved { done, size }));
                 }
-            })?;
-            Ok(found.skipped.len())
+            };
+            let left_out = match localsend {
+                Some(localsend) => localsend.send(target, &found.sources, stop, moved)?,
+                None => send(me, target, &found.sources, stop, moved).map(|()| 0)?,
+            };
+            Ok(found.skipped.len() + left_out)
         }
-        Errand::Text(text) => send_text(me, target, text, stop).map(|()| 0),
+        Errand::Text(text) => match localsend {
+            Some(localsend) => localsend.send_text(target, text, stop).map(|()| 0),
+            None => send_text(me, target, text, stop).map(|()| 0),
+        },
+        Errand::Pair if let Some(localsend) = localsend => localsend.pair(trust, target, stop).map(|_| 0),
         Errand::Pair => {
             let same =
                 |peer: &Peer, code: &str, line: &Line| ask(signals, peer, About::SameCode(code.to_owned()), line);

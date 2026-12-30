@@ -15,6 +15,7 @@ futures-channel = "0.3"
 futures-util = "0.3"
 log = "0.4"
 para-send-core = { path = "../core" }
+para-send-localsend = { path = "../localsend" }
 parallax = { version = "0.11", features = ["language-de", "language-es", "language-fr", "language-pt"] }
 rust-i18n = "4.2"
 parallax-animated-svg = "0.11"

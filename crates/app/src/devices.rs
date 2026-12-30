@@ -85,9 +85,9 @@ enum Offer {
 }
 
 impl Offer {
-    fn for_device(there: bool, paired: bool, job: Option<&Job>) -> Option<(Self, &'static str)> {
+    fn for_device(there: bool, pairing: Option<&'static str>, job: Option<&Job>) -> Option<(Self, &'static str)> {
         match job.map(|job| (&job.state, &job.errand)) {
-            None if there && !paired => Some((Self::Pair, "card.pair")),
+            None if there => pairing.map(|label| (Self::Pair, label)),
             Some((JobState::Waiting | JobState::Moving { .. }, _)) => Some((Self::Stop, "card.stop")),
             Some((JobState::Failed(_), Some(_))) if there => Some((Self::TryAgain, "card.try_again")),
             Some((JobState::Failed(_), _)) => Some((Self::Dismiss, "card.dismiss")),
@@ -229,8 +229,9 @@ impl Devices {
     fn device(&self, device: Found, there: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let hub = self.hub.read(cx);
         let job = hub.job_of(&device.id);
-        let paired = hub.paired.contains_key(&device.id);
-        let offer = Offer::for_device(there, paired, job);
+        // LocalSend has no code to compare, so what is offered there is only what it does here.
+        let pairing = if hub.is_by_localsend(&device.id) { "card.always" } else { "card.pair" };
+        let offer = Offer::for_device(there, (!hub.paired.contains_key(&device.id)).then_some(pairing), job);
         let status = match job {
             Some(job) => device::status(job),
             None => device::about(&device),

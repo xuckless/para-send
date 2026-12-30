@@ -17,6 +17,7 @@ pub fn explain(error: &Error) -> String {
         Error::Protocol(_) | Error::Tls(_) | Error::BadResume => t!("error.not_understood"),
         Error::MessageTooLong => t!("error.too_long"),
         Error::WrongDevice { .. } | Error::NoCertificate => t!("error.impostor"),
+        Error::Myself => t!("error.myself"),
         Error::BrokenCommitment => t!("error.unfair_code"),
         Error::NotFound(name) => t!("error.not_found", name = name),
         Error::Declined => t!("error.declined"),
