@@ -12,21 +12,22 @@ use std::{
 };
 
 use para_send_core::{
-    Error, Event, Identity, Limits, Line, Question, Receiver, Source, Stop, Target, Trust, collect, pair, send,
-    send_text,
+    Accepts, Error, Event, Identity, Limits, Line, Question, Receiver, Source, Stop, Target, Trust, collect, pair,
+    send, send_text,
 };
 use tempfile::TempDir;
 
 struct Device {
     home: TempDir,
     me: Arc<Identity>,
+    accepts: Accepts,
 }
 
 impl Device {
     fn new(name: &str) -> Self {
         let home = tempfile::tempdir().unwrap();
         let me = Arc::new(Identity::load(home.path(), name.to_owned()).unwrap());
-        Self { home, me }
+        Self { home, me, accepts: Accepts::default() }
     }
 
     fn trust(&self) -> Trust {
@@ -70,6 +71,10 @@ impl Device {
                     Event::Received { items, .. } => format!("received {}", items.len()),
                     Event::Failed { error, .. } => format!("failed {error:?}"),
                 });
+            }),
+            accepts: Box::new({
+                let accepts = self.accepts;
+                move || accepts
             }),
             limits: Limits::default(),
         });
@@ -388,7 +393,7 @@ fn many_at_once_all_arrive() {
 fn pair_directly(a: &Device, b: &Device) {
     let list = b.home.path().join("paired.json");
     let mut paired = b.trust().all().unwrap();
-    paired.insert(a.me.id, a.me.name.clone());
+    paired.insert(a.me.id, a.me.name());
     para_send_core::store::write(&list, &paired).unwrap();
 }
 
@@ -407,4 +412,27 @@ fn a_program_stays_a_program() {
     send(&a.me, &target, &sources, &Stop::default(), |_| {}).unwrap();
     let is_program = |name| fs::metadata(b.inbox().join(name)).unwrap().permissions().mode() & 0o100 != 0;
     assert!(is_program("run") && !is_program("read"));
+}
+
+#[test]
+fn who_is_taken_from_without_asking_is_up_to_the_person() {
+    use Accepts::{Everyone, Nobody, Paired};
+    for (accepts, is_paired, file, text) in [
+        (Nobody, true, false, false),
+        (Paired, true, true, true),
+        (Paired, false, false, false),
+        (Everyone, false, true, false),
+        (Everyone, true, true, true),
+    ] {
+        let (a, b) = (Device::new("a"), Device { accepts, ..Device::new("b") });
+        if is_paired {
+            pair_directly(&a, &b);
+        }
+        let from = tempfile::tempdir().unwrap();
+        // Whoever is asked says no, so only what isn't asked about arrives.
+        let (target, _heard) = b.receive(false);
+        let sent = send(&a.me, &target, &things(from.path(), 10), &Stop::default(), |_| {}).is_ok();
+        let told = send_text(&a.me, &target, "hi", &Stop::default()).is_ok();
+        assert_eq!((sent, told), (file, text), "{accepts:?}, paired: {is_paired}");
+    }
 }

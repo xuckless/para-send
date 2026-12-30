@@ -10,6 +10,8 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use serde::{Deserialize, Serialize};
+
 use crate::{
     Entry, Error, Identity, Kind, Limits, Peer, Stop, Trust,
     entries::{Checked, check, free_name},
@@ -74,6 +76,16 @@ pub enum Event<'a> {
 type Ask = dyn Fn(Question, &Line) -> bool + Send + Sync;
 type Tell = dyn Fn(Event) + Send + Sync;
 
+/// Whose files are taken without asking.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Accepts {
+    Nobody,
+    #[default]
+    Paired,
+    Everyone,
+}
+
 pub struct Receiver {
     pub me: Arc<Identity>,
     pub trust: Trust,
@@ -81,6 +93,8 @@ pub struct Receiver {
     pub destination: Box<dyn Fn() -> PathBuf + Send + Sync>,
     pub ask: Box<Ask>,
     pub tell: Box<Tell>,
+    /// Asked for every transfer, as the person may change their mind.
+    pub accepts: Box<dyn Fn() -> Accepts + Send + Sync>,
     pub limits: Limits,
 }
 
@@ -148,8 +162,15 @@ impl Receiver {
 
     /// Who may send: a paired device always, anyone else when the person says so.
     fn welcome(&self, link: &Link, question: Question, room: &Room) -> Result<bool, Error> {
-        let is_paired = self.trust.all()?.contains_key(&link.peer.id);
-        if is_paired { Ok(true) } else { room.ask(|| (self.ask)(question, &Line(&link.tcp))).ok_or(Error::Busy) }
+        let is_welcome = match (self.accepts)() {
+            Accepts::Nobody => false,
+            Accepts::Paired => self.trust.all()?.contains_key(&link.peer.id),
+            // Files land in a folder and wait there. The clipboard is what gets pasted next, so a stranger still asks.
+            Accepts::Everyone => {
+                matches!(question, Question::Accept { .. }) || self.trust.all()?.contains_key(&link.peer.id)
+            }
+        };
+        if is_welcome { Ok(true) } else { room.ask(|| (self.ask)(question, &Line(&link.tcp))).ok_or(Error::Busy) }
     }
 
     fn receive(&self, link: &mut Link, entries: &[Entry], stop: &Stop, room: &Room) -> Result<(), Error> {

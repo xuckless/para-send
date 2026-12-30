@@ -225,7 +225,7 @@ impl Link {
 
     fn hello(me: &Identity, mut stream: Box<dyn Stream>, id: DeviceId, tcp: TcpStream) -> Result<Self, Error> {
         let form = Form::of_this_computer().word().to_owned();
-        write_message(&mut stream, &Hello { name: me.name.clone(), os: std::env::consts::OS.to_owned(), form })?;
+        write_message(&mut stream, &Hello { name: me.name(), os: std::env::consts::OS.to_owned(), form })?;
         let hello: Hello = read_message(&mut stream)?;
         set_timeouts(&tcp, WORKING)?;
         let peer = Peer { id, name: clean(&hello.name), os: clean(&hello.os), form: Form::from_word(&hello.form) };

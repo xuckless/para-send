@@ -37,10 +37,10 @@ impl Drop for Announcement {
 
 pub fn announce(me: &Identity, port: u16) -> Result<Announcement, Error> {
     let short = me.id.short();
-    let id = me.id.to_string();
+    let (id, name) = (me.id.to_string(), me.name());
     let about = [
         ("id", id.as_str()),
-        ("name", &me.name),
+        ("name", name.as_str()),
         ("os", std::env::consts::OS),
         ("form", Form::of_this_computer().word()),
     ];

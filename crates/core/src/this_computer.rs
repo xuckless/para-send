@@ -2,7 +2,7 @@
 
 use std::{
     env, io,
-    net::{Ipv4Addr, TcpListener},
+    net::{IpAddr, Ipv4Addr, TcpListener},
     path::PathBuf,
     sync::OnceLock,
 };
@@ -34,6 +34,21 @@ pub fn name() -> String {
 pub fn listen(port: u16) -> Result<TcpListener, Error> {
     let any = Ipv4Addr::UNSPECIFIED;
     Ok(TcpListener::bind((any, port)).or_else(|_| TcpListener::bind((any, 0)))?)
+}
+
+/// Where others can reach this computer, for adding it by address: the likeliest first.
+pub fn addresses() -> Vec<Ipv4Addr> {
+    let networks = if_addrs::get_if_addrs().unwrap_or_default();
+    let mut addresses: Vec<_> = networks
+        .iter()
+        .filter_map(|network| match network.ip() {
+            IpAddr::V4(ip) if !ip.is_loopback() && !ip.is_link_local() => Some(ip),
+            _ => None,
+        })
+        .collect();
+    addresses.sort_by_key(|ip| (!ip.is_private(), *ip));
+    addresses.dedup();
+    addresses
 }
 
 /// What a device looks like. To add one: a row in [`FORMS`].

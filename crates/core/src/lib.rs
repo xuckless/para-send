@@ -23,7 +23,7 @@ pub use identity::{DeviceId, Identity};
 pub use limits::Limits;
 pub use link::{ANSWER_WITHIN, Line, Peer, Stop, Target, meet};
 pub use pair::pair;
-pub use receive::{Event, Question, Receiver};
+pub use receive::{Accepts, Event, Question, Receiver};
 pub use send::{send, send_text};
 pub use text::{bytes, clean};
 pub use this_computer::Form;

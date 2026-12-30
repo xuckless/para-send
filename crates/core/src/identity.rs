@@ -4,6 +4,7 @@ use std::{
     io::{ErrorKind, Write},
     path::Path,
     str::FromStr,
+    sync::{Mutex, PoisonError},
 };
 
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
@@ -71,7 +72,7 @@ impl TryFrom<String> for DeviceId {
 /// This device: its certificate, its key, and the name it shows to others.
 pub struct Identity {
     pub id: DeviceId,
-    pub name: String,
+    name: Mutex<String>,
     pub(crate) certificate: CertificateDer<'static>,
     pub(crate) key: PrivateKeyDer<'static>,
 }
@@ -97,6 +98,15 @@ impl Identity {
         };
         let certificate = CertificateDer::from_pem_slice(&pem).map_err(|_| Error::Damaged(path.clone()))?;
         let key = PrivateKeyDer::from_pem_slice(&pem).map_err(|_| Error::Damaged(path))?;
-        Ok(Self { id: DeviceId::of(&certificate), name, certificate, key })
+        Ok(Self { id: DeviceId::of(&certificate), name: Mutex::new(name), certificate, key })
+    }
+
+    pub fn name(&self) -> String {
+        self.name.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// From the next connection on. Those who only heard it announced need a new announcement.
+    pub fn set_name(&self, name: String) {
+        *self.name.lock().unwrap_or_else(PoisonError::into_inner) = name;
     }
 }

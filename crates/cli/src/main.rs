@@ -8,8 +8,8 @@ use std::{
 
 use clap::{Parser, Subcommand};
 use para_send_core::{
-    Error, Event, Identity, Kind, Limits, PORT, Peer, Question, Receiver, Source, Stop, Target, Trust, announce,
-    browse, bytes, clean, collect, pair, resolve, send, send_text, this_computer, total_size,
+    Accepts, Error, Event, Identity, Kind, Limits, PORT, Peer, Question, Receiver, Source, Stop, Target, Trust,
+    announce, browse, bytes, clean, collect, pair, resolve, send, send_text, this_computer, total_size,
 };
 
 /// Send files between your computers over the local network.
@@ -108,7 +108,7 @@ fn run(args: Args) -> Result<(), Error> {
         }
         Command::Text { device, text } => send_text(&me, &find(&device, &me, &trust)?, &text, &Stop::default()),
         Command::Id => {
-            println!("{}\n{}", me.name, me.id);
+            println!("{}\n{}", me.name(), me.id);
             Ok(())
         }
     }
@@ -119,7 +119,7 @@ fn receive(me: Arc<Identity>, trust: Trust, destination: PathBuf, port: u16) -> 
     let listener = this_computer::listen(port)?;
     let port = listener.local_addr()?.port();
     let _visible = announce(&me, port)?;
-    println!("{} is receiving into {} (port {port})", me.name, destination.display());
+    println!("{} is receiving into {} (port {port})", me.name(), destination.display());
     let receiver = Receiver {
         me,
         trust,
@@ -151,6 +151,7 @@ fn receive(me: Arc<Identity>, trust: Trust, destination: PathBuf, port: u16) -> 
                 eprintln!("{}: {error}", peer.map_or("a connection", |peer| &peer.name));
             }
         }),
+        accepts: Box::new(|| Accepts::Paired),
         limits: Limits::default(),
     };
     Arc::new(receiver).serve(&listener)

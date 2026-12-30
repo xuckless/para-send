@@ -16,6 +16,7 @@ dirs = "7.0.0"
 fs4 = "1.1.1"
 gethostname = "1.1.0"
 getrandom = { version = "0.4.4", features = ["std"] }
+if-addrs = "0.15"
 mdns-sd = "0.23.1"
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem", "crypto"] }
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "prefer-post-quantum"] }
