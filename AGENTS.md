@@ -72,6 +72,16 @@ One buffer serves a whole transfer. One for each file left 8 MB of holes behind 
 Dependencies point one way: `cli` and `app` depend on `localsend` and `core`, `localsend` on `core`; `core` depends on none
 of them and knows no UI.
 
+## Releasing
+
+Only when the owner says so. As Skink does it: files on GitHub, and one install script for each kind of system.
+
+1. Set the version in `Cargo.toml` and write `docs/release-notes.md`. A pull request that touches the packaging runs
+   `release.yml`: it builds for every OS, installs with the real scripts and starts the app.
+2. Push the tag `v<version>`. That publishes the release, then installs it everywhere with the public commands.
+
+Nothing is signed yet. What the scripts download opens anyway; an archive downloaded with a browser is stopped by macOS.
+
 ## Architecture decisions
 
 Settled. Only the owner reopens one.

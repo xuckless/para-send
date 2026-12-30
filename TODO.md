@@ -77,7 +77,9 @@ The app:
 - [x] `crates/localsend`: discovery, send and receive with LocalSend v2 devices, under the same permissions
 - [ ] LocalSend on a phone, and one that wants a PIN
 - [ ] Browser link and QR code for people without the app; marked as unencrypted
-- [ ] First release: installers, signing, updater
+- [x] Install scripts for macOS, Linux and Windows; built, installed and started by CI
+- [ ] Sign and notarize the Mac app; sign the Windows app
+- [ ] Updater; until then, running the install script again
 
 ## Later
 

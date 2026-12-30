@@ -1,0 +1,14 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>What Para Send is built from</title>
+<h1>What Para Send is built from</h1>
+<p>Each is unchanged, and its source is at the address beside it.</p>
+{{#each licenses}}
+<h2>{{name}}</h2>
+<ul>
+{{#each used_by}}
+<li><a href="https://crates.io/crates/{{crate.name}}/{{crate.version}}">{{crate.name}} {{crate.version}}</a></li>
+{{/each}}
+</ul>
+<pre>{{text}}</pre>
+{{/each}}

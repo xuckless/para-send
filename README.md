@@ -22,10 +22,29 @@ file arrives.
 
 Open it from anywhere with <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>S</kbd> (<kbd>⌃⌥S</kbd> on a Mac).
 
+## Install
+
+**macOS and Linux**
+
+```sh
+curl -fsSL https://github.com/xuckless/para-send/releases/latest/download/install.sh | sh
+```
+
+**Windows**, in PowerShell
+
+```powershell
+irm https://github.com/xuckless/para-send/releases/latest/download/install.ps1 | iex
+```
+
+You get the app and the `para-send` command, for you only. Run it again to update. To take it away, end the first with
+`| sh -s -- --uninstall`, or set `$env:PARA_SEND_UNINSTALL = '1'` before the second. The files are also on the
+[releases page](https://github.com/xuckless/para-send/releases); nothing is signed yet, so macOS stops an app that a
+browser downloaded.
+
 ## State
 
-Built, used and measured on macOS, and tried on Linux with GNOME. The Windows version has never been run by anyone:
-expect rough edges. There is no installer yet.
+Built, used and measured on macOS, and tried on Linux with GNOME. The Windows version starts,
+but nobody has used it day to day: expect rough edges.
 
 ## Build
 
@@ -38,13 +57,13 @@ cargo install cargo-parallax
 cd crates/app && cargo parallax build macos --release
 ```
 
-**Linux.** This builds the app and the command line and puts both in `~/.local`, with an entry in the app menu:
+**Linux**
 
 ```sh
 # Debian and Ubuntu; other systems have the same libraries under other names
 sudo apt install build-essential cmake pkg-config libfontconfig-dev libfreetype-dev libwayland-dev \
   libx11-xcb-dev libxkbcommon-x11-dev libdbus-1-dev
-./crates/app/install-linux.sh
+PARA_SEND_ARCHIVE=$(scripts/package.sh | tail -1) ./install.sh
 ```
 
 GNOME shows tray icons only with the AppIndicator extension. Without one, Para Send opens its window when it starts;
