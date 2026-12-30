@@ -47,7 +47,9 @@ pub struct LocalSend {
     /// Counts who is connected when there is no receiver to.
     limits: Limits,
     port: u16,
-    socket: UdpSocket,
+    /// Announcements come in on one and go out on the other: what is bound to the group can't send.
+    hears: UdpSocket,
+    says: UdpSocket,
     /// Whether an address is this computer's own. A LocalSend on it is not another device: neither sees the other.
     is_here: fn(IpAddr) -> bool,
     seen: Mutex<BTreeMap<DeviceId, (Found, Instant)>>,
@@ -88,7 +90,8 @@ impl LocalSend {
             receiver,
             limits: Limits::default(),
             port: listener.local_addr()?.port(),
-            socket: multicast_socket()?,
+            hears: hearing()?,
+            says: UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?,
             is_here,
             seen: Mutex::default(),
             changed: Box::new(changed),
@@ -129,11 +132,13 @@ impl LocalSend {
     /// Says this device is here. Everyone who hears it answers with who they are, by [`Info`] to our server.
     fn announce(&self) {
         let Ok(json) = serde_json::to_vec(&self.info().announced()) else { return };
-        let socket = socket2::SockRef::from(&self.socket);
+        let says = socket2::SockRef::from(&self.says);
+        // For other computers only.
+        let _ = says.set_multicast_loop_v4(false);
         // Each time anew: networks come and go. One that can't be used now may be the next time.
         for address in this_computer::addresses() {
-            let _ = self.socket.join_multicast_v4(&GROUP, &address);
-            let _ = socket.set_multicast_if_v4(&address).and_then(|()| self.socket.send_to(&json, (GROUP, PORT)));
+            let _ = self.hears.join_multicast_v4(&GROUP, &address);
+            let _ = says.set_multicast_if_v4(&address).and_then(|()| self.says.send_to(&json, (GROUP, PORT)));
         }
     }
 
@@ -150,7 +155,7 @@ impl LocalSend {
                 next = Instant::now() + waits.next().unwrap_or(REPEATED);
                 continue;
             }
-            match self.socket.set_read_timeout(Some(wait)).and_then(|()| self.socket.recv_from(&mut heard)) {
+            match self.hears.set_read_timeout(Some(wait)).and_then(|()| self.hears.recv_from(&mut heard)) {
                 Ok((length, from)) => self.hear(&heard[..length], from.ip()),
                 Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
                 // The next try may fail at once too, and would spin.
@@ -214,15 +219,15 @@ impl LocalSend {
     }
 }
 
-/// Shares the port with a LocalSend on this computer, and with other copies of this.
-fn multicast_socket() -> io::Result<UdpSocket> {
+/// Shares the port with a LocalSend on this computer, and with other copies of this. On a Mac an older one keeps the port
+/// for every address to itself, but not the group's own address; Windows can't be bound to that one.
+fn hearing() -> io::Result<UdpSocket> {
+    let at = if cfg!(windows) { Ipv4Addr::UNSPECIFIED } else { GROUP };
     let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
-    // What this says is for other computers.
-    socket.set_multicast_loop_v4(false)?;
     socket.set_reuse_address(true)?;
     #[cfg(unix)]
     socket.set_reuse_port(true)?;
-    socket.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, PORT).into())?;
+    socket.bind(&SocketAddrV4::new(at, PORT).into())?;
     Ok(socket.into())
 }
 
